@@ -1,6 +1,7 @@
 // @ts-nocheck -- preserved legacy compatibility script; typed API boundaries are defined in adjacent modules.
 import { t as tr, getLanguage, setLanguage, onLanguageChange } from '../i18n/index.js';
 import { GAME_INFO } from '../core/GameConfig.js';
+import { InputManager } from '../input/InputManager.js';
 export function installCanvasFallback() {
     /* GRANDPRIX 26 boot guard + playable Canvas compatibility mode.
        This is activated when file:// module loading, the CDN, or WebGL initialization is blocked. */
@@ -41,10 +42,11 @@ export function installCanvasFallback() {
             ['UR-X01 PULSE', '#39dfff', '밸런스'], ['UR-X02 VORTEX', '#ff9858', '최고속도'], ['UR-X03 TEMPEST', '#ff4f91', '가속 특화'], ['UR-X04 PHANTOM', '#9f9aff', '코너링 특화'], ['UR-X05 APEX', '#c6f36a', '트랙 스페셜'], ['UR-X06 NOVA', '#f2f4fa', '미드십 가속'], ['UR-X07 TITAN', '#e7b05a', '파워 GT'], ['UR-X08 MIRAGE', '#61e7b7', '경량 코너링'], ['UR-X09 SPECTER', '#a4b9d2', '엔듀런스'], ['UR-X10 SOLARIS', '#ffdf63', '테크 밸런스']
         ];
         let activated = false, gameState = 'menu', mode = 'timeattack', selectedTrack = Math.max(0, Math.min(19, Number(safeGet('ur_selected_track', '0')) || 0)), selectedCar = Math.max(0, Math.min(9, Number(safeGet('ur_selected_car', '0')) || 0)), filter = 'all';
-        let laps = 1, elapsed = 0, countdown = 0, playerProgress = 0, playerSpeed = 0, lane = 0, nitro = .35, boost = 0, drifting = false, steer = 0, carVisualAngle = 0, ai = [], keys = Object.create(null), last = 0, toastUntil = 0, soundOn = safeGet('ur_sound', 'true') !== 'false', effectsOn = safeGet('ur_effects', 'true') !== 'false';
+        let laps = 1, elapsed = 0, countdown = 0, playerProgress = 0, playerSpeed = 0, lane = 0, nitro = .35, boost = 0, drifting = false, steer = 0, carVisualAngle = 0, ai = [], last = 0, toastUntil = 0, soundOn = safeGet('ur_sound', 'true') !== 'false', effectsOn = safeGet('ur_effects', 'true') !== 'false';
         const trackLength = 5400;
         let canvas, ctx, w = 0, h = 0, dpr = 1, raf = 0;
         function formatTime(s) { const m = Math.floor(s / 60), r = s % 60; return String(m).padStart(2, '0') + ':' + r.toFixed(3).padStart(6, '0'); }
+        const input = new InputManager(), keys = input.state;
         function showToast(text) { const el = $('toast'); if (!el)
             return; el.textContent = text; el.classList.add('show'); toastUntil = performance.now() + 1900; }
         function show(id, display = 'flex') { const el = $(id); if (el)
@@ -78,8 +80,8 @@ export function installCanvasFallback() {
         function closeRecords() { hide('recordsScreen'); }
         function openSettings() { screen('settingsScreen'); $('settingLanguage').value = getLanguage(); $('settingSound').checked = soundOn; $('settingMusic').checked = safeGet('ur_music_enabled', 'true') !== 'false'; $('settingEffects').checked = effectsOn; $('settingShake').checked = safeGet('ur_camera_shake', 'true') !== 'false'; $('settingVolume').value = safeGet('ur_volume', '0.75'); $('volumeValue').textContent = Math.round(Number($('settingVolume').value) * 100) + '%'; $('settingQuality').value = safeGet('ur_graphics_quality', 'normal'); window.__UR_SETTINGS__?.refresh(); }
         function closeSettings() { screen('menuScreen'); }
-        function startRace(nextMode) { mode = nextMode; laps = mode === 'timeattack' ? 1 : Math.max(2, Math.min(20, Number(document.getElementById('gpTrackCount')?.value || 3) || 3)); elapsed = 0; playerProgress = 0; playerSpeed = 0; lane = 0; nitro = .35; boost = 0; carVisualAngle = 0; ai = Array.from({ length: GAME_INFO.aiOpponents }, (_, i) => ({ name: `AI-${String(i + 1).padStart(2, '0')}`, progress: -(i % 6) * 9 - Math.floor(i / 6) * 18, speed: 65 + (i % 7) * 3.4, variation: .94 + (i % 9) * .016, lane: (i % 5 - 2) * 2.5, finished: false })); screen(null); hide('recordsScreen'); hide('finishScreen'); hide('pauseScreen'); show('hud', 'block'); show('soundBtn', 'block'); $('soundBtn').textContent = tr(soundOn ? 'hud.soundOn' : 'hud.soundOff'); gameState = 'countdown'; countdown = 3.8; $('countdown').style.display = 'flex'; $('countdown').textContent = '3'; $('raceStatusLabel').textContent = mode === 'grandprix' ? tr('hud.position') : tr('mode.ta'); $('positionSuffix').textContent = mode === 'grandprix' ? '/ 25' : '/ --'; $('hudCarName').textContent = cars[selectedCar][0].split(' ')[0]; $('bestTime').textContent = safeGet('ur_best_track_' + selectedTrack, '--:--.---'); showToast(tr(mode === 'grandprix' ? 'fallback.gpToast' : 'fallback.taToast')); }
-        function pauseRace() { if (gameState === 'racing') {
+        function startRace(nextMode) { input.clear(); mode = nextMode; laps = mode === 'timeattack' ? 1 : Math.max(2, Math.min(20, Number(document.getElementById('gpTrackCount')?.value || 3) || 3)); elapsed = 0; playerProgress = 0; playerSpeed = 0; lane = 0; nitro = .35; boost = 0; carVisualAngle = 0; ai = Array.from({ length: GAME_INFO.aiOpponents }, (_, i) => ({ name: `AI-${String(i + 1).padStart(2, '0')}`, progress: -(i % 6) * 9 - Math.floor(i / 6) * 18, speed: 65 + (i % 7) * 3.4, variation: .94 + (i % 9) * .016, lane: (i % 5 - 2) * 2.5, finished: false })); screen(null); hide('recordsScreen'); hide('finishScreen'); hide('pauseScreen'); show('hud', 'block'); show('soundBtn', 'block'); $('soundBtn').textContent = tr(soundOn ? 'hud.soundOn' : 'hud.soundOff'); gameState = 'countdown'; countdown = 3.8; $('countdown').style.display = 'flex'; $('countdown').textContent = '3'; $('raceStatusLabel').textContent = mode === 'grandprix' ? tr('hud.position') : tr('mode.ta'); $('positionSuffix').textContent = mode === 'grandprix' ? '/ 25' : '/ --'; $('hudCarName').textContent = cars[selectedCar][0].split(' ')[0]; $('bestTime').textContent = safeGet('ur_best_track_' + selectedTrack, '--:--.---'); showToast(tr(mode === 'grandprix' ? 'fallback.gpToast' : 'fallback.taToast')); }
+        function pauseRace() { input.clear(); if (gameState === 'racing') {
             gameState = 'paused';
             show('pauseScreen');
         }
@@ -333,12 +335,8 @@ export function installCanvasFallback() {
                 hide('howScreen'); });
             $('recordsScreen').addEventListener('click', e => { if (e.target === $('recordsScreen'))
                 closeRecords(); });
-            window.addEventListener('keydown', e => { const k = e.key === ' ' ? ' ' : e.key.toLowerCase(); keys[k] = true; const map = window.__UR_SETTINGS__?.read() || {}; const action = Object.keys(map).find(a => map[a] === k); if (action)
-                keys[action] = true; if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k))
-                e.preventDefault(); if (k === 'escape') {
-                if (gameState === 'racing')
-                    pauseRace();
-                else if (gameState === 'paused')
+            input.attach({
+                onEscape: () => { if (gameState === 'racing' || gameState === 'paused')
                     pauseRace();
                 else if ($('howScreen').style.display === 'flex')
                     hide('howScreen');
@@ -347,12 +345,10 @@ export function installCanvasFallback() {
                 else if (gameState === 'menu' && document.body.dataset.screen !== 'menu') {
                     screen('menuScreen');
                     updateTrackLabels();
-                }
-            } });
-            window.addEventListener('keyup', e => { const k = e.key === ' ' ? ' ' : e.key.toLowerCase(); keys[k] = false; const map = window.__UR_SETTINGS__?.read() || {}; const action = Object.keys(map).find(a => map[a] === k); if (action)
-                keys[action] = false; });
-            window.addEventListener('blur', () => { keys = Object.create(null); if (gameState === 'racing')
-                pauseRace(); });
+                } },
+                onFocusLost: () => { if (gameState === 'racing')
+                    pauseRace(); },
+            });
             window.addEventListener('resize', resize);
             const oldStart = window.__UR_FALLBACK_ACTIVE__;
             last = performance.now();

@@ -53,6 +53,12 @@ export const ko = {
     'keys.steer': '조향',
     'keys.drift': '드리프트',
     'keys.nitro': '니트로',
+    'keys.primary': '기본 키',
+    'keys.secondary': '보조 키',
+    'keys.unbound': '미지정',
+    'keys.slotLabel': '{action} {slot} {key}',
+    'keys.clearHelp': '칸을 선택한 뒤 원하는 키를 누르세요. Delete를 누르면 해당 칸이 비워집니다.',
+    'keys.saveFailed': '키 설정을 저장하지 못했어요',
     'keys.pressKey': '키 입력…',
     'keys.reserved': 'R / C / F3 / F11 키는 시스템 조작용으로 예약돼 있어요',
     'keys.saved': '키 설정 저장 완료',
@@ -259,7 +265,7 @@ export const ko = {
     // 조작 방법
     'how.kicker': '주행 조작',
     'how.title': '조작 방법',
-    'how.body': '<b>W</b> 가속 &nbsp;/&nbsp; <b>S</b> 브레이크<br><b>A · D</b> 좌우 조향 &nbsp;/&nbsp; <b>SPACE</b> 드리프트<br><b>SHIFT</b> 니트로 부스트 &nbsp;/&nbsp; <b>R</b> 차량 복구<br><b>C</b> 카메라 변경 &nbsp;/&nbsp; <b>ESC</b> 일시정지<br><br>코너에서 방향키와 SPACE를 함께 누르면 드리프트해요. 드리프트 중에는 속도를 최대한 유지하면서 니트로가 충전돼요.',
+    'how.body': '<b>W / ↑</b> 가속 &nbsp;/&nbsp; <b>S / ↓</b> 브레이크<br><b>A / ← · D / →</b> 좌우 조향 &nbsp;/&nbsp; <b>SPACE</b> 드리프트<br><b>SHIFT</b> 니트로 부스트 &nbsp;/&nbsp; <b>R</b> 차량 복구<br><b>C</b> 카메라 변경 &nbsp;/&nbsp; <b>ESC</b> 일시정지<br><br>코너에서 방향키와 SPACE를 함께 누르면 드리프트해요. 드리프트 중에는 속도를 최대한 유지하면서 니트로가 충전돼요.',
     'how.ok': '확인',
     // 일시정지
     'pause.kicker': '레이스 일시정지',

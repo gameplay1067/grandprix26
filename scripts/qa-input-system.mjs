@@ -67,7 +67,7 @@ fakeWindow.__UR_SETTINGS__ = {
 globalThis.window = fakeWindow;
 globalThis.document = fakeDocument;
 
-const { InputManager } = loadTypeScriptModule('src/game/input/InputManager.ts');
+const { InputManager, normalizeKeyBindings, setKeyBinding } = loadTypeScriptModule('src/game/input/InputManager.ts');
 const { resolveVehicleInput } = loadTypeScriptModule('src/game/vehicles/VehicleController.ts');
 const { FixedTimestepLoop } = loadTypeScriptModule('src/game/core/GameLoop.ts');
 const input = new InputManager();
@@ -170,6 +170,13 @@ test('editable UI controls do not steal gameplay input', () => {
   expectControls(neutral, 'input element must retain native keyboard behavior');
 });
 
+test('a focused settings button retains native Space activation', () => {
+  reset();
+  const button = { tagName: 'BUTTON', closest: selector => selector === '#settingsScreen' ? {} : null };
+  assert.equal(keyDown(' ', 'Space', { target: button }).defaultPrevented, false);
+  expectControls(neutral, 'Space on a settings button does not drive');
+});
+
 test('custom key bindings are read dynamically and support physical key codes', () => {
   reset();
   fakeWindow.__UR_SETTINGS__.read = () => ({ accelerate: 'i', brake: 'k', left: 'j', right: 'l', drift: ' ', nitro: 'shift' });
@@ -177,6 +184,64 @@ test('custom key bindings are read dynamically and support physical key codes', 
   expectControls({ ...neutral, throttle: true, steering: 1 }, 'remapped I+L');
   keyUp('i', 'KeyI'); keyUp('l', 'KeyL');
   fakeWindow.__UR_SETTINGS__.read = () => ({ accelerate: 'w', brake: 's', left: 'a', right: 'd', drift: ' ', nitro: 'shift' });
+});
+
+test('arrow keys are full alternatives for the four default driving controls', () => {
+  for (const [key, expected] of [
+    ['ArrowUp', { ...neutral, throttle: true }], ['ArrowDown', { ...neutral, brake: true }],
+    ['ArrowLeft', { ...neutral, steering: -1 }], ['ArrowRight', { ...neutral, steering: 1 }],
+  ]) {
+    reset();
+    assert.equal(keyDown(key, key).defaultPrevented, true);
+    expectControls(expected, key);
+    keyUp(key, key);
+    expectControls(neutral, key + ' released');
+  }
+});
+test('either acceleration key keeps the action held until both are released', () => {
+  for (const first of ['w', 'ArrowUp']) {
+    reset();
+    keyDown('w', 'KeyW'); keyDown('ArrowUp', 'ArrowUp'); keyDown('a', 'KeyA');
+    keyUp(first, first === 'w' ? 'KeyW' : first);
+    expectControls({ ...neutral, throttle: true, steering: -1 }, 'remaining acceleration binding');
+    const last = first === 'w' ? 'ArrowUp' : 'w';
+    keyUp(last, last === 'w' ? 'KeyW' : last);
+    expectControls({ ...neutral, steering: -1 }, 'both acceleration keys released');
+  }
+  reset();
+});
+test('legacy bindings keep their keys and get only unused default alternates', () => {
+  const map = normalizeKeyBindings({ accelerate: 'i', right: 'ArrowUp', drift: 'Spacebar' });
+  assert.deepEqual(map.accelerate, ['i', null]);
+  assert.deepEqual(map.right, ['arrowup', 'arrowright']);
+  assert.deepEqual(map.brake, ['s', 'arrowdown']);
+  assert.deepEqual(map.drift, [' ', null]);
+});
+test('reassigning a used key swaps slots without enabling conflicting actions', () => {
+  const map = normalizeKeyBindings(null);
+  setKeyBinding(map, 'accelerate', 1, 'arrowleft');
+  assert.deepEqual(map.accelerate, ['w', 'arrowleft']);
+  assert.deepEqual(map.left, ['a', 'arrowup']);
+  setKeyBinding(map, 'accelerate', 1, 'w');
+  assert.deepEqual(map.accelerate, ['arrowleft', 'w']);
+});
+test('both configurable slots and cleared slots survive storage round trips', () => {
+  const previous = fakeWindow.__UR_SETTINGS__.read;
+  const map = normalizeKeyBindings({ accelerate: ['i', 'q'], left: [null, null] });
+  setKeyBinding(map, 'accelerate', 0, null);
+  fakeWindow.__UR_SETTINGS__.read = () => JSON.parse(JSON.stringify(map));
+  try {
+    reset();
+    for (const [key, code] of [['i', 'KeyI'], ['w', 'KeyW'], ['a', 'KeyA'], ['ArrowUp', 'ArrowUp'], ['ArrowLeft', 'ArrowLeft']]) keyDown(key, code);
+    expectControls(neutral, 'cleared and replaced options stay inactive');
+    keyDown('ㅂ', 'KeyQ');
+    expectControls({ ...neutral, throttle: true }, 'secondary binding works through the physical key code');
+    keyUp('q', 'KeyQ');
+    expectControls(neutral, 'release clears the normalized physical key');
+  } finally {
+    reset();
+    fakeWindow.__UR_SETTINGS__.read = previous;
+  }
 });
 
 test('drift and nitro remain independent from steering and throttle axes', () => {

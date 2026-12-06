@@ -18,7 +18,7 @@ export const GAME_CONFIG = Object.freeze({
  */
 export const GAME_INFO = Object.freeze({
     name: 'GRANDPRIX 26',
-    version: '2.2.7',
+    version: '2.2.8',
     /** AI opponents in an AI Grand Prix. The player is added on top of this. */
     aiOpponents: 25,
 });

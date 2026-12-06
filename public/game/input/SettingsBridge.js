@@ -1,28 +1,46 @@
 // @ts-nocheck -- preserved legacy compatibility script; typed API boundaries are defined in adjacent modules.
-import { t } from '../i18n/index.js';
+import { INPUT_ACTIONS, normalizeKey, normalizeKeyBindings, setKeyBinding } from './InputManager.js';
+import { onLanguageChange, t } from '../i18n/index.js';
 import { GAME_INFO } from '../core/GameConfig.js';
 export function installSettingsBridge() {
     /* GRANDPRIX 26 desktop settings bridge: shared by Next.js/Electron and browser fallback. */
     (function () {
-        const defaults = { accelerate: 'w', brake: 's', left: 'a', right: 'd', drift: ' ', nitro: 'shift' };
-        const labels = { space: 'SPACE', shift: 'SHIFT', control: 'CTRL', alt: 'ALT', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', ' ': 'SPACE' };
+        const labels = { shift: 'SHIFT', control: 'CTRL', alt: 'ALT', arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', ' ': 'SPACE' };
         const read = () => { try {
-            return { ...defaults, ...JSON.parse(localStorage.getItem('ur_key_bindings') || '{}') };
+            return normalizeKeyBindings(JSON.parse(localStorage.getItem('ur_key_bindings') || 'null'));
         }
         catch {
-            return { ...defaults };
+            return normalizeKeyBindings(null);
         } };
-        const write = map => { try {
-            localStorage.setItem('ur_key_bindings', JSON.stringify(map));
-        }
-        catch (e) {
-            console.warn('Key bindings could not be saved', e);
-        } };
-        const pretty = k => labels[k] || String(k).toUpperCase();
+        const pretty = key => key === null ? t('keys.unbound') : labels[key] || key.toUpperCase();
         const desktop = () => window.ultimateDesktop || window.parent?.ultimateDesktop || null;
-        let listening = null;
-        function refresh() { const map = read(); Object.keys(defaults).forEach(a => { const el = document.getElementById('keyLabel-' + a); if (el)
-            el.textContent = pretty(map[a]); }); const fs = document.getElementById('settingFullscreen'); if (fs) {
+        const buttons = [...document.querySelectorAll('[data-bind-action][data-bind-slot]')];
+        let listening = null, bindingToastTimer = null;
+        function refreshBindings() {
+            const map = read();
+            for (const button of buttons) {
+                const { bindAction, bindSlot } = button.dataset;
+                const slotName = t(bindSlot === '0' ? 'keys.primary' : 'keys.secondary');
+                const label = button === listening ? t('keys.pressKey') : pretty(map[bindAction][bindSlot]);
+                button.classList.toggle('listening', button === listening);
+                button.querySelector('kbd').textContent = label;
+                button.setAttribute('aria-label', t('keys.slotLabel', { action: t('keys.' + bindAction), slot: slotName, key: label }));
+            }
+        }
+        function stopListening() { if (listening) {
+            listening = null;
+            refreshBindings();
+        } }
+        function bindingToast(key) {
+            const toast = document.getElementById('toast');
+            if (!toast)
+                return;
+            clearTimeout(bindingToastTimer);
+            toast.textContent = t(key);
+            toast.classList.add('show');
+            bindingToastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+        }
+        function refresh() { refreshBindings(); const fs = document.getElementById('settingFullscreen'); if (fs) {
             if (desktop()?.isFullscreen)
                 desktop().isFullscreen().then(v => { fs.checked = !!v; }).catch(() => { });
             else
@@ -75,45 +93,47 @@ export function installSettingsBridge() {
             }
             catch { }
         } ; const items = [[t('ach.firstFinish'), t('ach.firstFinishDesc'), Number(stats.races || 0) >= 1], [t('ach.veteran'), t('ach.veteranDesc'), Number(stats.races || 0) >= 10], [t('ach.firstWin'), t('ach.firstWinDesc'), Number(stats.wins || 0) >= 1], [t('ach.podium'), t('ach.podiumDesc'), Number(stats.podiums || 0) >= 1], [t('ach.collector'), t('ach.collectorDesc'), records >= 5], [t('ach.worldTour'), t('ach.worldTourDesc'), records >= 20]]; return items.map(([name, desc, ok]) => `<div class="achievement-card ${ok ? 'unlocked' : 'locked'}"><b>${ok ? '✦' : '◇'} ${name}</b><small>${desc} · ${ok ? t('ach.unlocked') : t('ach.locked')}</small></div>`).join(''); };
-        window.__UR_SETTINGS__ = { defaults, read, pretty, refresh, get listening() { return listening; } };
-        document.querySelectorAll('[data-bind-action]').forEach(btn => btn.addEventListener('click', () => { listening = btn.dataset.bindAction; document.querySelectorAll('[data-bind-action]').forEach(b => b.classList.toggle('listening', b === btn)); btn.querySelector('kbd').textContent = t('keys.pressKey'); }));
-        window.addEventListener('keydown', e => {
+        window.__UR_SETTINGS__ = { read, pretty, refresh };
+        for (const button of buttons) {
+            button.addEventListener('click', () => { listening = button; refreshBindings(); });
+            button.addEventListener('blur', () => { if (listening === button)
+                stopListening(); });
+        }
+        onLanguageChange(refreshBindings);
+        window.addEventListener('blur', stopListening);
+        window.addEventListener('keydown', event => {
             if (!listening)
                 return;
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            const k = e.key === ' ' ? ' ' : e.key.toLowerCase();
-            if (['escape', 'tab'].includes(k)) {
-                listening = null;
-                document.querySelectorAll('[data-bind-action]').forEach(b => b.classList.remove('listening'));
-                refresh();
+            const key = normalizeKey(event.key);
+            if (key === 'tab') {
+                stopListening();
                 return;
             }
-            if (['r', 'c', 'f3', 'f11'].includes(k)) {
-                const toast = document.getElementById('toast');
-                if (toast) {
-                    toast.textContent = t('keys.reserved');
-                    toast.classList.add('show');
-                    setTimeout(() => toast.classList.remove('show'), 1600);
-                }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (key === 'escape') {
+                stopListening();
                 return;
             }
+            if (event.repeat || event.isComposing || !key || ['dead', 'process', 'unidentified'].includes(key))
+                return;
+            if (['r', 'c', 'f3', 'f11'].includes(key)) {
+                bindingToast('keys.reserved');
+                return;
+            }
+            const { bindAction, bindSlot } = listening.dataset;
+            if (!INPUT_ACTIONS.includes(bindAction))
+                return;
             const map = read();
-            const duplicate = Object.keys(map).find(a => a !== listening && map[a] === k);
-            if (duplicate) {
-                const old = map[listening];
-                map[duplicate] = old;
+            setKeyBinding(map, bindAction, Number(bindSlot), key === 'delete' ? null : key);
+            try {
+                localStorage.setItem('ur_key_bindings', JSON.stringify(map));
+                stopListening();
+                bindingToast('keys.saved');
             }
-            map[listening] = k;
-            write(map);
-            listening = null;
-            document.querySelectorAll('[data-bind-action]').forEach(b => b.classList.remove('listening'));
-            refresh();
-            const toast = document.getElementById('toast');
-            if (toast) {
-                toast.textContent = t('keys.saved');
-                toast.classList.add('show');
-                setTimeout(() => toast.classList.remove('show'), 1400);
+            catch (error) {
+                console.warn('Key bindings could not be saved', error);
+                bindingToast('keys.saveFailed');
             }
         }, true);
         document.getElementById('settingResolution')?.addEventListener('change', async (e) => { const v = e.target.value; try {
