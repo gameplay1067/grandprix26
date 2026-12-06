@@ -13,12 +13,12 @@ function check(name, fn) {
   catch (error) { report.push({ name, status: 'FAIL', message: error instanceof Error ? error.message : String(error) }); }
 }
 
-check('version metadata is 2.2.7', () => {
+check('version metadata is 2.2.8', () => {
   const version = JSON.parse(read('public/version.json'));
-  assert.equal(version.version, '2.2.7');
-  assert.equal(version.previousVersion, '2.2.6');
+  assert.equal(version.version, '2.2.8');
+  assert.equal(version.previousVersion, '2.2.7');
   assert.equal(version.name, 'GRANDPRIX 26');
-  assert.equal(JSON.parse(read('package.json')).version, '2.2.7');
+  assert.equal(JSON.parse(read('package.json')).version, '2.2.8');
 });
 check('20 tracks are preserved', () => {
   const source = read('src/game/tracks/TrackData.ts').split('export const TRACK_THEMES')[0];

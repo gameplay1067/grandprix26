@@ -1,9 +1,11 @@
 import type { InputState } from '../types/GameTypes.js';
 
-type InputAction = keyof InputState;
-type KeyBindingMap = Partial<Record<InputAction, string>>;
+export type InputAction = keyof InputState;
+export type BindingSlot = 0 | 1;
+export type KeyBindings = Record<InputAction, [string | null, string | null]>;
+type KeyBindingMap = Partial<Record<InputAction, string | readonly (string | null)[]>>;
 
-const INPUT_ACTIONS: readonly InputAction[] = [
+export const INPUT_ACTIONS: readonly InputAction[] = [
   'accelerate',
   'brake',
   'left',
@@ -12,14 +14,14 @@ const INPUT_ACTIONS: readonly InputAction[] = [
   'nitro',
 ];
 
-const DEFAULT_KEY_BINDINGS: Readonly<Record<InputAction, string>> = Object.freeze({
-  accelerate: 'w',
-  brake: 's',
-  left: 'a',
-  right: 'd',
-  drift: ' ',
-  nitro: 'shift',
-});
+const DEFAULT_KEY_BINDINGS = {
+  accelerate: ['w', 'arrowup'],
+  brake: ['s', 'arrowdown'],
+  left: ['a', 'arrowleft'],
+  right: ['d', 'arrowright'],
+  drift: [' ', null],
+  nitro: ['shift', null],
+} as const;
 
 const NAVIGATION_KEYS = new Set([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
 
@@ -32,13 +34,51 @@ export interface InputManagerCallbacks {
   readonly readBindings?: () => KeyBindingMap;
 }
 
-function normalizeKey(key: string): string {
-  if (key === ' ' || key === 'Spacebar' || key.toLowerCase() === 'space') return ' ';
-  return key.trim().toLowerCase();
+export function normalizeKey(key: unknown): string | null {
+  if (typeof key !== 'string') return null;
+  if (key === ' ' || /^(space|spacebar)$/i.test(key)) return ' ';
+  return key.trim().toLowerCase() || null;
+}
+
+/** Upgrade a legacy string to slot one, and add free default alternates without stealing saved keys. */
+export function normalizeKeyBindings(value: unknown): KeyBindings {
+  const saved = value && typeof value === 'object' ? value as KeyBindingMap : {};
+  const bindings = {} as KeyBindings;
+  const occupied = new Set<string>();
+  const claim = (key: unknown): string | null => {
+    const token = normalizeKey(key);
+    if (token === null || occupied.has(token)) return null;
+    occupied.add(token);
+    return token;
+  };
+  for (const action of INPUT_ACTIONS) {
+    const entry = saved[action];
+    bindings[action] = Array.isArray(entry)
+      ? [claim(entry[0]), claim(entry[1])]
+      : [claim(entry), null];
+  }
+  for (const action of INPUT_ACTIONS) {
+    const entry = saved[action];
+    if (Array.isArray(entry)) continue;
+    if (!normalizeKey(entry)) bindings[action][0] = claim(DEFAULT_KEY_BINDINGS[action][0]);
+    bindings[action][1] = claim(DEFAULT_KEY_BINDINGS[action][1]);
+  }
+  return bindings;
+}
+
+/** Moving a used key swaps the affected slots, including slots within the same action. */
+export function setKeyBinding(bindings: KeyBindings, action: InputAction, slot: BindingSlot, key: string | null): void {
+  if (key !== null && bindings[action][slot] !== key) {
+    for (const other of INPUT_ACTIONS) {
+      const otherSlot = bindings[other].indexOf(key);
+      if (otherSlot === 0 || otherSlot === 1) bindings[other][otherSlot] = bindings[action][slot];
+    }
+  }
+  bindings[action][slot] = key;
 }
 
 /** Converts KeyboardEvent.code into the same tokens used by saved key bindings. */
-function normalizeCode(code: string): string {
+function normalizeCode(code: string): string | null {
   if (code === 'Space') return ' ';
   if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
@@ -50,21 +90,22 @@ function normalizeCode(code: string): string {
 }
 
 function eventTokens(event: KeyboardEvent): readonly string[] {
-  const tokens = new Set<string>();
-  if (event.key) tokens.add(normalizeKey(event.key));
-  if (event.code) tokens.add(normalizeCode(event.code));
-  return [...tokens].filter(Boolean);
+  const key = normalizeKey(event.key);
+  const code = event.code ? normalizeCode(event.code) : null;
+  if (!key) return code ? [code] : [];
+  return code && code !== key ? [key, code] : [key];
 }
 
 function physicalKeyId(event: KeyboardEvent, tokens: readonly string[]): string {
   return event.code || tokens[0] || '';
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null, key: string): boolean {
   if (target === null || typeof target !== 'object' || !('tagName' in target)) return false;
   const element = target as HTMLElement;
   const tagName = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : '';
-  return tagName === 'input' || tagName === 'textarea' || tagName === 'select' || element.isContentEditable === true;
+  return tagName === 'input' || tagName === 'textarea' || tagName === 'select' || element.isContentEditable === true
+    || (key !== 'escape' && tagName === 'button' && !!element.closest?.('#settingsScreen'));
 }
 
 /**
@@ -94,12 +135,8 @@ export class InputManager {
     if (tokens.length === 0) return;
 
     const bindings = this.readBindings();
-    const boundTokens = new Set(
-      Object.values(bindings)
-        .filter((value): value is string => typeof value === 'string' && value.length > 0)
-        .map(normalizeKey),
-    );
-    const editable = isEditableTarget(event.target);
+    const boundTokens = new Set(Object.values(bindings).flat());
+    const editable = isEditableTarget(event.target, tokens[0]);
     if (!editable && (tokens.some(token => boundTokens.has(token)) || tokens.some(token => NAVIGATION_KEYS.has(token)))) {
       event.preventDefault();
     }
@@ -165,21 +202,17 @@ export class InputManager {
     else this.handleFocusGained();
   };
 
-  private readBindings(): Record<InputAction, string> {
-    let configured: KeyBindingMap | undefined;
+  private readBindings(): KeyBindings {
     try {
-      configured = this.callbacks.readBindings?.()
-        ?? (window.__UR_SETTINGS__?.read() as KeyBindingMap | undefined);
+      return normalizeKeyBindings(this.callbacks.readBindings?.() ?? window.__UR_SETTINGS__?.read());
     } catch {
-      configured = undefined;
+      return normalizeKeyBindings(undefined);
     }
-    return { ...DEFAULT_KEY_BINDINGS, ...(configured ?? {}) };
   }
 
-  private syncActionState(bindings: Readonly<Record<InputAction, string>>): void {
+  private syncActionState(bindings: KeyBindings): void {
     for (const action of INPUT_ACTIONS) {
-      const binding = normalizeKey(bindings[action] || DEFAULT_KEY_BINDINGS[action]);
-      this.state[action] = (this.pressedTokenCounts.get(binding) ?? 0) > 0;
+      this.state[action] = bindings[action].some(key => key !== null && this.pressedTokenCounts.has(key));
     }
   }
 

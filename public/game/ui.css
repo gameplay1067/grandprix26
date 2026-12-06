@@ -202,7 +202,12 @@ button{font-family:inherit}
 .settings-group .setting-row select{width:auto;min-width:150px;max-width:55%}
 .settings-group .setting-row input[type=range]{width:42%}
 .settings-group .setting-row input[type=checkbox]{width:18px;height:18px;accent-color:#42e7ff;flex:0 0 auto}
-.settings-group .keybind-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.settings-group .keybind-grid{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(70px,.85fr));align-items:center;gap:6px;padding:8px 0 4px}
+.keybind-heading{text-align:center;color:#9ebed5;font-size:11px}
+.keybind-action{color:#e1edf7;font-size:12px}
+.settings-group .keybind-btn{justify-content:center;min-height:36px;min-width:0;padding:4px}
+.settings-group .keybind-btn kbd{min-width:0;max-width:100%;padding:4px;white-space:normal;overflow-wrap:anywhere}
+.keybind-help{margin:4px 0 0;color:#9ebed5;font-size:11px}
 .settings-group .modal-actions{justify-content:flex-start;margin-top:6px}
 .settings-group .settings-note{font-size:10px;color:#7d96ac;line-height:1.6;margin:4px 0 0}
 .settings-group .panel-heading:not(:first-child){margin-top:10px}

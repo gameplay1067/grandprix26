@@ -9,7 +9,7 @@ declare global {
   interface Window {
     ultimateDesktop?: UltimateDesktopBridge;
     __UR_BGM__?: { start(): void; activate(): void; setEnabled(value: boolean): void; setMaster(value: boolean): void; setVolume(value: number): void };
-    __UR_SETTINGS__?: { read(): Record<string, string>; pretty(key: string): string; refresh(): void; listening?: string | null };
+    __UR_SETTINGS__?: { read(): import('../input/InputManager.js').KeyBindings; pretty(key: string | null): string; refresh(): void };
     __UR_RENDER_ACHIEVEMENTS__?: () => string;
     __UR_RENDER_SCALE__?: number; __UR_FALLBACK_ACTIVE__?: boolean; __UR_MAIN_READY__?: boolean;
     __UR_ERROR_LOG__?: Array<Record<string, unknown>>;

@@ -57,6 +57,12 @@ export const en = {
     'keys.steer': 'Steer',
     'keys.drift': 'Drift',
     'keys.nitro': 'Nitro',
+    'keys.primary': 'Primary',
+    'keys.secondary': 'Secondary',
+    'keys.unbound': 'Unassigned',
+    'keys.slotLabel': '{action}, {slot}: {key}',
+    'keys.clearHelp': 'Select a slot, then press a key. Delete clears the selected slot.',
+    'keys.saveFailed': 'Could not save key bindings',
     'keys.pressKey': 'Press a key…',
     'keys.reserved': 'R / C / F3 / F11 are reserved for system controls',
     'keys.saved': 'Key binding saved',
@@ -263,7 +269,7 @@ export const en = {
     // How to drive
     'how.kicker': 'DRIVING CONTROLS',
     'how.title': 'How to drive',
-    'how.body': '<b>W</b> Accelerate &nbsp;/&nbsp; <b>S</b> Brake<br><b>A · D</b> Steer &nbsp;/&nbsp; <b>SPACE</b> Drift<br><b>SHIFT</b> Nitro boost &nbsp;/&nbsp; <b>R</b> Reset car<br><b>C</b> Camera &nbsp;/&nbsp; <b>ESC</b> Pause<br><br>Hold a steering key and SPACE in a corner to drift. Drifting keeps your speed up and charges your nitro.',
+    'how.body': '<b>W / ↑</b> Accelerate &nbsp;/&nbsp; <b>S / ↓</b> Brake<br><b>A / ← · D / →</b> Steer &nbsp;/&nbsp; <b>SPACE</b> Drift<br><b>SHIFT</b> Nitro boost &nbsp;/&nbsp; <b>R</b> Reset car<br><b>C</b> Camera &nbsp;/&nbsp; <b>ESC</b> Pause<br><br>Hold a steering key and SPACE in a corner to drift. Drifting keeps your speed up and charges your nitro.',
     'how.ok': 'Got it',
     // Pause
     'pause.kicker': 'RACE PAUSED',

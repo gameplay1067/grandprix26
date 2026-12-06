@@ -1,8 +1,8 @@
 {
   "name": "ultimate-racing-desktop",
-  "version": "2.2.7",
+  "version": "2.2.8",
   "private": true,
-  "description": "GRANDPRIX 26 2.2.7 — Full 3D Grand Prix results and victory celebration",
+  "description": "GRANDPRIX 26 2.2.8 — Two configurable keys per driving control",
   "main": "electron-dist/main.js",
   "scripts": {
     "dev": "npm run game:build && next dev",

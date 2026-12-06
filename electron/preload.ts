@@ -11,7 +11,7 @@ interface DesktopBridge {
 
 const bridge: DesktopBridge = {
   platform: process.platform,
-  version: process.env.npm_package_version || '2.2.7',
+  version: process.env.npm_package_version || '2.2.8',
   setResolution: (width, height) => ipcRenderer.invoke('ur:set-resolution', { width, height }) as Promise<boolean>,
   setFullscreen: enabled => ipcRenderer.invoke('ur:set-fullscreen', Boolean(enabled)) as Promise<boolean>,
   isFullscreen: () => ipcRenderer.invoke('ur:is-fullscreen') as Promise<boolean>,

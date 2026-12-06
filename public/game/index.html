@@ -57,7 +57,7 @@
       </nav>
       <button type="button" class="ghost-btn small-btn secret-entry" id="secretPasswordEntry" hidden aria-hidden="true">password</button>
     </div>
-    <footer class="main-menu-foot"><div class="keyline"><span><kbd>W</kbd> <span data-i18n="keys.accelerate">Accelerate</span></span><span><kbd>A</kbd><kbd>D</kbd> <span data-i18n="keys.steer">Steer</span></span><span><kbd>SPACE</kbd> <span data-i18n="keys.drift">Drift</span></span><span><kbd>SHIFT</kbd> <span data-i18n="keys.nitro">Nitro</span></span></div><div class="bottom-note" data-i18n="menu.footNote">v2.2.7 · 20 TRACKS · 20 VEHICLES · 25 AI</div></footer>
+    <footer class="main-menu-foot"><div class="keyline"><span><kbd>W / ↑</kbd> <span data-i18n="keys.accelerate">Accelerate</span></span><span><kbd>A / ←</kbd><kbd>D / →</kbd> <span data-i18n="keys.steer">Steer</span></span><span><kbd>SPACE</kbd> <span data-i18n="keys.drift">Drift</span></span><span><kbd>SHIFT</kbd> <span data-i18n="keys.nitro">Nitro</span></span></div><div class="bottom-note" data-i18n="menu.footNote">v2.2.8 · 20 TRACKS · 20 VEHICLES · 25 AI</div></footer>
   </section>
 
   <!-- ===== 2.2.4 HIDDEN: password / secret coin producer (fixed English texts, no i18n) ===== -->
@@ -239,17 +239,31 @@
         <h3 class="panel-heading" data-i18n="settings.section.controls">Controls</h3>
         <div class="settings-subhead" data-i18n="settings.keyBindings">Key bindings</div>
         <div class="keybind-grid">
-          <button type="button" class="keybind-btn" data-bind-action="accelerate"><span data-i18n="keys.accelerate">Accelerate</span><kbd id="keyLabel-accelerate">W</kbd></button>
-          <button type="button" class="keybind-btn" data-bind-action="brake"><span data-i18n="keys.brake">Brake / Reverse</span><kbd id="keyLabel-brake">S</kbd></button>
-          <button type="button" class="keybind-btn" data-bind-action="left"><span data-i18n="keys.left">Steer left</span><kbd id="keyLabel-left">A</kbd></button>
-          <button type="button" class="keybind-btn" data-bind-action="right"><span data-i18n="keys.right">Steer right</span><kbd id="keyLabel-right">D</kbd></button>
-          <button type="button" class="keybind-btn" data-bind-action="drift"><span data-i18n="keys.drift">Drift</span><kbd id="keyLabel-drift">SPACE</kbd></button>
-          <button type="button" class="keybind-btn" data-bind-action="nitro"><span data-i18n="keys.nitro">Nitro</span><kbd id="keyLabel-nitro">SHIFT</kbd></button>
+          <span aria-hidden="true"></span><span class="keybind-heading" data-i18n="keys.primary">Primary</span><span class="keybind-heading" data-i18n="keys.secondary">Secondary</span>
+          <span class="keybind-action" data-i18n="keys.accelerate">Accelerate</span>
+          <button type="button" class="keybind-btn" data-bind-action="accelerate" data-bind-slot="0"><kbd>W</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="accelerate" data-bind-slot="1"><kbd>↑</kbd></button>
+          <span class="keybind-action" data-i18n="keys.brake">Brake / Reverse</span>
+          <button type="button" class="keybind-btn" data-bind-action="brake" data-bind-slot="0"><kbd>S</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="brake" data-bind-slot="1"><kbd>↓</kbd></button>
+          <span class="keybind-action" data-i18n="keys.left">Steer left</span>
+          <button type="button" class="keybind-btn" data-bind-action="left" data-bind-slot="0"><kbd>A</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="left" data-bind-slot="1"><kbd>←</kbd></button>
+          <span class="keybind-action" data-i18n="keys.right">Steer right</span>
+          <button type="button" class="keybind-btn" data-bind-action="right" data-bind-slot="0"><kbd>D</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="right" data-bind-slot="1"><kbd>→</kbd></button>
+          <span class="keybind-action" data-i18n="keys.drift">Drift</span>
+          <button type="button" class="keybind-btn" data-bind-action="drift" data-bind-slot="0"><kbd>SPACE</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="drift" data-bind-slot="1"><kbd>—</kbd></button>
+          <span class="keybind-action" data-i18n="keys.nitro">Nitro</span>
+          <button type="button" class="keybind-btn" data-bind-action="nitro" data-bind-slot="0"><kbd>SHIFT</kbd></button>
+          <button type="button" class="keybind-btn" data-bind-action="nitro" data-bind-slot="1"><kbd>—</kbd></button>
         </div>
+        <p class="keybind-help" data-i18n="keys.clearHelp">Select a slot, then press a key. Delete clears the selected slot.</p>
         <div class="setting-row"><span><b data-i18n="settings.howTo">How to drive</b><small data-i18n="settings.howToDesc">All driving controls at a glance</small></span><button type="button" class="ghost-btn small-btn" id="howBtn" data-i18n="settings.open">Open</button></div>
         <h3 class="panel-heading" data-i18n="settings.section.data">Records &amp; data</h3>
         <div class="setting-row"><span><b data-i18n="settings.records">Racing records</b><small data-i18n="settings.recordsDesc">Track records, recent races and achievements</small></span><button type="button" class="ghost-btn small-btn" id="settingsRecordsBtn" data-i18n="settings.open">Open</button></div>
-        <div class="setting-row"><span><b data-i18n="settings.about">Game info</b><small id="settingsGameInfo" data-i18n="settings.aboutValue">GRANDPRIX 26 · version 2.2.7 · 26-car Grand Prix</small></span></div>
+        <div class="setting-row"><span><b data-i18n="settings.about">Game info</b><small id="settingsGameInfo" data-i18n="settings.aboutValue">GRANDPRIX 26 · version 2.2.8 · 26-car Grand Prix</small></span></div>
         <div class="settings-note" data-i18n="settings.note">Settings are saved automatically.</div>
         <div class="modal-actions"><button type="button" class="ghost-btn" id="exportErrorLog" data-i18n="settings.exportLog">Save error log</button><button type="button" class="ghost-btn" id="resetRecords" data-i18n="settings.resetRecords">Reset records</button></div>
       </section>
