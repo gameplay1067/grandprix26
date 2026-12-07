@@ -18,11 +18,11 @@ import { installSecretCoinProducer } from '../systems/SecretCoinProducer.js';
 import { GP_AUTO_FINALIZE_S, TRACK_NOTICE_AHEAD_S, TRACK_NOTICE_CHANGED_S, PARC_BRAKE_MAX, PARC_ACCEL, trackNoticePhase, skipButtonVisible, classifyGrandPrix, snapshotGrandPrixResults, parcSlot, parcLayout, parcTargetSpeed, followSpeedLimit, approachSpeed } from '../systems/RaceFlow.js';
 import { buildCheckpointGate, buildFinishArch, buildDistanceBoard, buildParcFerme } from '../rendering/RaceGates.js';
 import { resolveRoadEdgeContact, sweptLongitudinalContact, sweptPlanarContact, resolveRacerCollision } from '../physics/CollisionSystem.js';
-import { speedKmhText } from '../physics/VehiclePhysics.js';
+import { REVERSE_SPEED_LIMIT, speedKmhText, stepLongitudinalSpeed } from '../physics/VehiclePhysics.js';
 import { GP_STAGE_TRIGGER_RATIO, grandPrixStageTriggerDistance as getGrandPrixStageTriggerDistance, grandPrixExpectedTotal as getGrandPrixExpectedTotal } from '../systems/GrandPrixSystem.js';
 import { chargeDriftNitro, updateNitroConsumption } from '../physics/NitroSystem.js';
 import { t, getLanguage, setLanguage, onLanguageChange, getDateLocale, getLanguageLabel } from '../i18n/index.js';
-import { GrandPrixPodium } from '../rendering/GrandPrixPodium.js';
+import { GrandPrixPodium, PodiumAudio } from '../rendering/GrandPrixPodium.js';
 import { VehiclePreview } from '../rendering/VehiclePreview.js';
 const $ = getGameElement;
 /** Null-safe lookup for elements that only exist in some layouts. */
@@ -114,7 +114,7 @@ export async function startMainEngine() {
     // always match the world that is currently built.
     function roadWidthForMode(mode) { return mode === 'grandprix' ? GAME_CONFIG.grandPrixRoadWidth : GAME_CONFIG.roadWidth; }
     let roadWidthMode = 'timeattack', ROAD_WIDTH = roadWidthForMode(roadWidthMode), builtRoadWidth = ROAD_WIDTH;
-    let groundMaterial = null, stageVisualBlend = null;
+    let groundMaterial = null, groundWater = null, stageVisualBlend = null;
     const WORLD_UP = new THREE.Vector3(0, 1, 0);
     let trackWorld = new THREE.Group();
     scene.add(trackWorld);
@@ -122,6 +122,27 @@ export async function startMainEngine() {
     let trackSceneryLayer = null;
     const dummy = new THREE.Object3D();
     function trackBestKey(index = selectedTrackIndex) { return `ur_best_track_${index}`; }
+    function createTrackCurve(points, smoothed = false, arcLengthDivisions = 16000) {
+        const curve = new THREE.CatmullRomCurve3(points, true, smoothed ? 'centripetal' : 'catmullrom', .42);
+        curve.arcLengthDivisions = arcLengthDivisions;
+        curve.updateArcLengths();
+        return curve;
+    }
+    function usesRoundedRoad(track) { return track.theme === 'highland' || track.theme === 'coast'; }
+    function roundedTrackControls(points) {
+        // Sample a periodic cubic spline through the control polygon. Its continuous
+        // second derivative rounds abrupt turns without moving the course to a new layout.
+        return points.flatMap((point, i) => {
+            const n = points.length, previous = points[(i + n - 1) % n], next = points[(i + 1) % n], following = points[(i + 2) % n];
+            return [0, .25, .5, .75].map(t => {
+                const t2 = t * t, t3 = t2 * t, u = 1 - t;
+                return previous.clone().multiplyScalar(u * u * u / 6)
+                    .addScaledVector(point, (4 - 6 * t2 + 3 * t3) / 6)
+                    .addScaledVector(next, (1 + 3 * t + 3 * t2 - 3 * t3) / 6)
+                    .addScaledVector(following, t3 / 6);
+            });
+        });
+    }
     function generateTrackControls(track, index, placement = null) {
         const rnd = randomSeed(track.seed * 101 + index * 7919);
         const pts = [];
@@ -157,12 +178,11 @@ export async function startMainEngine() {
             p.x = x * Math.cos(rotation) - z * Math.sin(rotation);
             p.z = x * Math.sin(rotation) + z * Math.cos(rotation);
         }
-        const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', .42);
-        curve.arcLengthDivisions = 14000;
-        curve.updateArcLengths();
+        const rounded = usesRoundedRoad(track), controls = rounded ? roundedTrackControls(pts) : pts;
+        const curve = createTrackCurve(controls, rounded, 14000);
         const target = 5400;
         const scale = target / curve.getLength();
-        return pts.map(p => { const q = p.clone().multiplyScalar(scale); if (placement) {
+        return controls.map(p => { const q = p.clone().multiplyScalar(scale); if (placement) {
             const c = Math.cos(placement.rotation), sn = Math.sin(placement.rotation), x = q.x, z = q.z;
             q.x = x * c + z * sn;
             q.z = -x * sn + z * c;
@@ -213,8 +233,25 @@ export async function startMainEngine() {
         }
         fadingTrackSceneries.push({ group, states, direction, elapsed: 0, duration });
     }
+    function restoreSceneryMaterials(states) {
+        for (const state of states) {
+            state.material.opacity = state.opacity;
+            state.material.transparent = state.transparent;
+            state.material.depthWrite = state.depthWrite;
+            state.material.needsUpdate = true;
+        }
+    }
     function clearTrackWorld({ crossFade = false } = {}) {
         const oldWorld = trackWorld;
+        // A new handoff or leaving the mode invalidates every older fade. The active
+        // scenery can become the outgoing group, but its materials must be restored first.
+        for (const fade of fadingTrackSceneries.splice(0)) {
+            if (fade.direction < 0)
+                disposeTrackGroup(fade.group);
+            else if (crossFade)
+                restoreSceneryMaterials(fade.states);
+        }
+        stageVisualBlend = null;
         if (crossFade && oldWorld.userData.sceneryLayer) {
             const oldScenery = oldWorld.userData.sceneryLayer;
             oldWorld.remove(oldScenery);
@@ -241,12 +278,7 @@ export async function startMainEngine() {
                 if (fade.direction < 0)
                     disposeTrackGroup(fade.group);
                 else
-                    for (const state of fade.states) {
-                        state.material.opacity = state.opacity;
-                        state.material.transparent = state.transparent;
-                        state.material.depthWrite = state.depthWrite;
-                        state.material.needsUpdate = true;
-                    }
+                    restoreSceneryMaterials(fade.states);
             }
         }
     }
@@ -279,47 +311,135 @@ export async function startMainEngine() {
         return tex;
     }
     const asphaltTexture = makeAsphaltTexture();
+    const SHORE_PATCH_COUNT = 10;
+    function makeTrackGround(theme, previousPatches) {
+        const material = new THREE.MeshBasicMaterial({ color: theme.ground, toneMapped: false });
+        const emptyPatches = () => Array.from({ length: SHORE_PATCH_COUNT }, () => new THREE.Vector4());
+        const water = {
+            previous: { value: previousPatches ?? emptyPatches() },
+            current: { value: emptyPatches() },
+            hasPrevious: { value: previousPatches?.some(patch => patch.z > 0) ?? false },
+            hasCurrent: { value: false },
+            blend: { value: previousPatches ? 0 : 1 },
+            color: { value: new THREE.Color(0x1b6680) },
+        };
+        // Paint the union of the coves onto the single ground surface. Separate
+        // overlapping water discs competed for depth and changed draw order during fades.
+        material.onBeforeCompile = shader => {
+            Object.assign(shader.uniforms, {
+                shorePrevious: water.previous, shoreCurrent: water.current, shoreBlend: water.blend, shoreColor: water.color,
+                hasPreviousShore: water.hasPrevious, hasCurrentShore: water.hasCurrent,
+            });
+            shader.vertexShader = 'varying vec2 groundXZ;\n' + shader.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\ngroundXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+            shader.fragmentShader = `
+      varying vec2 groundXZ;
+      uniform vec4 shorePrevious[${SHORE_PATCH_COUNT}];
+      uniform vec4 shoreCurrent[${SHORE_PATCH_COUNT}];
+      uniform float shoreBlend;
+      uniform vec3 shoreColor;
+      uniform bool hasPreviousShore;
+      uniform bool hasCurrentShore;
+      float coveAt(vec4 cove) {
+        vec2 scaled = (groundXZ - cove.xy) * cove.zw;
+        return (1.0 - smoothstep(0.985, 1.0, dot(scaled, scaled))) * step(0.000001, cove.z);
+      }
+    ` + shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float oldWater = 0.0;
+      float newWater = 0.0;
+      if (hasPreviousShore && shoreBlend < 1.0) {
+        for (int i = 0; i < ${SHORE_PATCH_COUNT}; i++) oldWater = max(oldWater, coveAt(shorePrevious[i]));
+      }
+      if (hasCurrentShore && shoreBlend > 0.0) {
+        for (int i = 0; i < ${SHORE_PATCH_COUNT}; i++) newWater = max(newWater, coveAt(shoreCurrent[i]));
+      }
+      diffuseColor.rgb = mix(diffuseColor.rgb, shoreColor, mix(oldWater, newWater, shoreBlend));
+    `);
+        };
+        return { material, water };
+    }
+    function seamWeight(t) {
+        const u = clamp(t, 0, 1);
+        return u * u * u * (10 + u * (-15 + 6 * u));
+    }
+    function sampleJoinedRoad(previous, generated, sourceDistance, headHold, tailHold, rounded) {
+        const length = generated.getLength(), previousLength = previous.getLength();
+        const tailStart = length - tailHold, tailFade = rounded ? tailHold * .78 : Math.min(1050, Math.max(620, tailHold * .62));
+        const headAnchor = rounded ? 60 : 0, weight = rounded ? seamWeight : smoothStep01;
+        const sampleCount = Math.max(1100, Math.ceil(length / 5)), points = [];
+        for (let i = 0; i < sampleCount; i++) {
+            const u = i / sampleCount, d = u * length, next = generated.getPointAt(u);
+            if (d < headHold) {
+                const old = previous.getPointAt(((sourceDistance + d) % previousLength) / previousLength);
+                next.copy(old.lerp(next, weight((d - headAnchor) / (headHold - headAnchor))));
+            }
+            else if (d >= tailStart) {
+                const oldDistance = (sourceDistance + d - length + previousLength) % previousLength;
+                const old = previous.getPointAt(oldDistance / previousLength);
+                next.lerp(old, weight((d - tailStart) / tailFade));
+            }
+            points.push(next);
+        }
+        // Centripetal interpolation avoids a second set of sharp bends between the
+        // densely sampled join points when their spacing changes.
+        if (rounded)
+            return createTrackCurve(points, true);
+        const curve = new THREE.CatmullRomCurve3(points, true, 'catmullrom', .28);
+        curve.arcLengthDivisions = 16000;
+        curve.updateArcLengths();
+        return curve;
+    }
+    function joinedRoadQuality(curve) {
+        const step = curve.getLength() / roadSamples;
+        let previous = curve.getTangentAt(0), tightestRadius = Infinity, steepestGrade = 0;
+        for (let i = 1; i <= roadSamples; i++) {
+            const tangent = curve.getTangentAt(i / roadSamples);
+            const angle = Math.abs(Math.atan2(previous.x * tangent.z - previous.z * tangent.x, previous.x * tangent.x + previous.z * tangent.z));
+            if (angle > 1e-6)
+                tightestRadius = Math.min(tightestRadius, step / angle);
+            steepestGrade = Math.max(steepestGrade, Math.abs(tangent.y) / Math.hypot(tangent.x, tangent.z));
+            previous = tangent;
+        }
+        return Math.min(tightestRadius / (ROAD_WIDTH * .8), .13 / Math.max(steepestGrade, 1e-6));
+    }
+    function joinTrackCurves(previous, generated, { sourceDistance, headHold, tailHold, rounded }) {
+        const length = previous.getLength();
+        const source = ((sourceDistance % length) + length) % length;
+        if (!rounded)
+            return sampleJoinedRoad(previous, generated, source, headHold, tailHold, false);
+        const candidates = [
+            [headHold, tailHold], [Math.min(headHold, 1250), Math.min(tailHold, 1250)],
+            [Math.min(headHold, 1050), Math.min(tailHold, 1050)], [900, 900], [1080, 980], [980, 1160],
+        ];
+        let best = null, bestQuality = -Infinity;
+        const tried = new Set();
+        // Long blends preserve more of a spread-out field, but a tight turn or hill
+        // in one route can pinch the offset road edges. Try shorter spans at the same anchor.
+        for (const [head, tail] of candidates) {
+            const key = head + ':' + tail;
+            if (tried.has(key))
+                continue;
+            tried.add(key);
+            const curve = sampleJoinedRoad(previous, generated, source, head, tail, true), quality = joinedRoadQuality(curve);
+            if (quality >= 1)
+                return curve;
+            if (quality > bestQuality) {
+                best = curve;
+                bestQuality = quality;
+            }
+        }
+        return best;
+    }
     function buildTrackWorld(index = selectedTrackIndex, placement = null, blendFrom = null, seamBlend = null) {
         ROAD_WIDTH = roadWidthForMode(roadWidthMode);
         builtRoadWidth = ROAD_WIDTH;
         selectedTrackIndex = Math.max(0, Math.min(TRACKS.length - 1, index));
         selectedTrack = TRACKS[selectedTrackIndex];
+        const previousPatches = blendFrom ? groundWater?.current.value : null;
         clearTrackWorld({ crossFade: !!blendFrom });
         trackControl = generateTrackControls(selectedTrack, selectedTrackIndex, placement);
-        const generatedCurve = new THREE.CatmullRomCurve3(trackControl, true, 'catmullrom', .42);
-        generatedCurve.arcLengthDivisions = 16000;
-        generatedCurve.updateArcLengths();
-        if (blendFrom) {
-            const generatedLength = generatedCurve.getLength();
-            const sourceDistance = ((Number(seamBlend?.sourceDistance) || 0) % Math.max(1, blendFrom.getLength()) + Math.max(1, blendFrom.getLength())) % Math.max(1, blendFrom.getLength());
-            const previousLength = Math.max(1, blendFrom.getLength());
-            const headHold = clamp(Number(seamBlend?.headHold) || 1050, 600, generatedLength * .36);
-            const tailHold = clamp(Number(seamBlend?.tailHold) || 1050, 600, generatedLength * .36);
-            const headFade = headHold, tailFade = Math.min(1050, Math.max(620, tailHold * .62)), sampleCount = Math.max(1100, Math.ceil(generatedLength / 5.0)), blended = [];
-            for (let i = 0; i < sampleCount; i++) {
-                const u = i / sampleCount, d = u * generatedLength, next = generatedCurve.getPointAt(u);
-                let point = next;
-                if (d < headHold) {
-                    const oldD = ((sourceDistance + d) % previousLength + previousLength) % previousLength;
-                    const previous = blendFrom.getPointAt(oldD / previousLength);
-                    point = previous.lerp(next, smoothStep01(d / headFade));
-                }
-                const tailStart = generatedLength - tailHold;
-                if (d >= tailStart) {
-                    const oldD = ((sourceDistance - tailHold + (d - tailStart)) % previousLength + previousLength) % previousLength;
-                    const previous = blendFrom.getPointAt(oldD / previousLength);
-                    const weight = d < tailStart + tailFade ? smoothStep01((d - tailStart) / tailFade) : 1;
-                    point = point.lerp(previous, weight);
-                }
-                blended.push(point);
-            }
-            trackControl = blended;
-            trackCurve = new THREE.CatmullRomCurve3(blended, true, 'catmullrom', .28);
-        }
-        else
-            trackCurve = generatedCurve;
-        trackCurve.arcLengthDivisions = 16000;
-        trackCurve.updateArcLengths();
+        const generatedCurve = createTrackCurve(trackControl, usesRoundedRoad(selectedTrack));
+        trackCurve = blendFrom ? joinTrackCurves(blendFrom, generatedCurve, seamBlend) : generatedCurve;
         trackLength = trackCurve.getLength();
         mapCache = null;
         const theme = TRACK_THEMES[selectedTrack.theme] || TRACK_THEMES.city;
@@ -336,8 +456,9 @@ export async function startMainEngine() {
         const edgeAMat = new THREE.MeshStandardMaterial({ color: theme.edgeA, emissive: theme.edgeA, emissiveIntensity: 1.35, roughness: .35, metalness: .2 });
         const edgeBMat = new THREE.MeshStandardMaterial({ color: theme.edgeB, emissive: theme.edgeB, emissiveIntensity: 1.15, roughness: .4 });
         const railMat = new THREE.MeshStandardMaterial({ color: theme.rail, metalness: .78, roughness: .36, emissive: theme.rail, emissiveIntensity: .12 });
-        const groundMat = new THREE.MeshBasicMaterial({ color: theme.ground, toneMapped: false });
+        const { material: groundMat, water } = makeTrackGround(theme, previousPatches);
         groundMaterial = groundMat;
+        groundWater = water;
         let lowestRoadY = Infinity;
         for (let i = 0; i <= 2400; i++)
             lowestRoadY = Math.min(lowestRoadY, trackCurve.getPointAt(i / 2400).y);
@@ -345,6 +466,7 @@ export async function startMainEngine() {
         trackWorld.userData.groundY = trackGroundY;
         trackWorld.userData.accent = theme.edgeA;
         const ground = new THREE.Mesh(new THREE.PlaneGeometry(60000, 60000), groundMat);
+        ground.name = 'track-ground';
         ground.rotation.x = -Math.PI / 2;
         ground.position.y = trackGroundY;
         ground.receiveShadow = false;
@@ -384,7 +506,7 @@ export async function startMainEngine() {
             trackWorld.add(mesh);
             return mesh;
         }
-        makeRibbon(0, ROAD_WIDTH, .02, roadMat);
+        makeRibbon(0, ROAD_WIDTH, .02, roadMat).name = 'track-road';
         makeRibbon(-ROAD_WIDTH / 2 + .35, .7, .045, edgeAMat);
         makeRibbon(ROAD_WIDTH / 2 - .35, .7, .045, edgeBMat);
         makeRibbon(-ROAD_WIDTH / 2 - 1.15, .28, .02, railMat);
@@ -751,15 +873,12 @@ export async function startMainEngine() {
         }
         // Water coves and shoreline patches for coastal/harbor/resort routes.
         if (['coast', 'port', 'cliffs', 'resort'].includes(selectedTrack.theme)) {
-            const waterMat = new THREE.MeshBasicMaterial({ color: 0x1b6680, toneMapped: false });
-            for (let i = 0; i < 10; i++) {
-                const f = trackFrameAt((i + .25) * trackLength / 10), side = i % 2 === 0 ? -1 : 1, pos = f.p.clone().addScaledVector(f.right, side * (1150 + rnd() * 650));
-                const water = new THREE.Mesh(new THREE.CircleGeometry(550 + rnd() * 550, 32), waterMat);
-                water.rotation.x = -Math.PI / 2;
-                water.position.set(pos.x, trackGroundY + .65, pos.z);
-                water.scale.set(1.35, .85, 1);
-                trackSceneryLayer.add(water);
-            }
+            water.hasCurrent.value = true;
+            water.current.value.forEach((patch, i) => {
+                const f = trackFrameAt((i + .25) * trackLength / SHORE_PATCH_COUNT), side = i % 2 === 0 ? -1 : 1;
+                const pos = f.p.clone().addScaledVector(f.right, side * (1150 + rnd() * 650)), radius = 550 + rnd() * 550;
+                patch.set(pos.x, pos.z, 1 / (radius * 1.35), 1 / (radius * .85));
+            });
         }
         // Roadside lights and reflective markers; density follows the route's character.
         const lightN = selectedTrack.type === 'speed' ? 145 : 205;
@@ -940,9 +1059,8 @@ export async function startMainEngine() {
         const fromGround = groundMaterial?.color.clone() || new THREE.Color(0x202630), fromCity = cityGlow.color.clone(), fromPink = pinkGlow.color.clone();
         const nextIndex = gpRoute[gpStageIndex + 1];
         // Place the next biome at the player handoff point and align its tangent.
-        const rawControls = generateTrackControls(TRACKS[nextIndex], nextIndex), rawCurve = new THREE.CatmullRomCurve3(rawControls, true, 'catmullrom', .42);
-        rawCurve.arcLengthDivisions = 16000;
-        rawCurve.updateArcLengths();
+        const nextTrack = TRACKS[nextIndex], rounded = usesRoundedRoad(selectedTrack) || usesRoundedRoad(nextTrack);
+        const rawCurve = createTrackCurve(generateTrackControls(nextTrack, nextIndex), usesRoundedRoad(nextTrack));
         const rawYaw = Math.atan2(-rawCurve.getTangentAt(0).x, -rawCurve.getTangentAt(0).z), rotation = wrapAngle(anchorYaw - rawYaw);
         const rotatedStart = rawCurve.getPointAt(0).clone().applyAxisAngle(WORLD_UP, rotation), offset = oldFrame.p.clone().sub(rotatedStart), placement = { rotation, offset };
         const racerDistances = [distanceAlong, ...aiCars.filter(r => !r.finished).map(r => r.distance)];
@@ -970,7 +1088,7 @@ export async function startMainEngine() {
         raceStartDistance = oldRaceStart + completedProgress - sourceDistance;
         gpCompletedDistance += completedProgress;
         gpStageIndex++;
-        buildTrackWorld(nextIndex, placement, previousCurve, { sourceDistance, tailHold, headHold });
+        buildTrackWorld(nextIndex, placement, previousCurve, { sourceDistance, tailHold, headHold, rounded });
         gpTotalRaceDistance = grandPrixExpectedTotal();
         raceFlow.seams.push(gpCompletedDistance);
         placeRaceGates(passedGate);
@@ -1033,7 +1151,7 @@ export async function startMainEngine() {
     let raceGateGroup = null;
     function createRaceFlowState() { return { aheadNoticeStage: -1, changedNoticeStage: -1, noticeTimer: 0, noticeKind: '', noticeLog: [], gate: null, seamGate: null, finishBuilt: false, finishLine: NaN, seams: [], pending: [], finishCount: 0, parc: [], parcById: new Map(), parcActive: false, allParked: false, classification: null, finalized: false, finalizedBy: '', finalizedAt: NaN, finalizeCalls: 0, resultsShown: false, parcStall: 0, skipVisible: false, skipPresses: 0, ignoredSkipPresses: 0, playerYawOffset: 0, cameraBlend: 0, minClearance: Infinity, maxStep: 0, slotMismatch: 0, uiTimer: 0 }; }
     let raceFlow = createRaceFlowState();
-    let podium = null, podiumResolution = null;
+    let podium = null, podiumResolution = null, podiumAudio = null;
     function finishLineDistance() { return raceStartDistance + trackLength; }
     function playerCourseDistance() { return gpCompletedDistance + distanceAlong - raceStartDistance; }
     function rivalCourseDistance(rival) { return gpCompletedDistance + rival.distance - raceStartDistance; }
@@ -1434,7 +1552,12 @@ export async function startMainEngine() {
             $('podiumError').hidden = false;
         }
         updatePodiumControls();
-        playSfx('finish');
+        if (podium && !direct && engineCtx && sfxBus) {
+            podiumAudio = new PodiumAudio(engineCtx, sfxBus);
+            podiumAudio.update(0, soundEnabled && audioVolume > .001);
+        }
+        else
+            playSfx('finish');
     }
     function updatePodiumControls() {
         const skip = $('podiumSkipBtn'), actions = $('podiumActions'), replay = $('podiumReplay'), home = $('podiumHome');
@@ -1468,6 +1591,8 @@ export async function startMainEngine() {
         applyGraphicsQuality();
     }
     function clearGrandPrixPodium() {
+        podiumAudio?.stop();
+        podiumAudio = null;
         if (podium) {
             podium.dispose();
             podium = null;
@@ -1566,6 +1691,7 @@ export async function startMainEngine() {
         groundMaterial?.color.copy(blend.fromGround).lerp(blend.toGround, t);
         cityGlow.color.copy(blend.fromCity).lerp(blend.toCity, t);
         pinkGlow.color.copy(blend.fromPink).lerp(blend.toPink, t);
+        groundWater.blend.value = t;
         updateFadingTrackWorlds(dt);
         if (blend.elapsed >= blend.duration)
             stageVisualBlend = null;
@@ -2620,6 +2746,7 @@ export async function startMainEngine() {
     }
     function approachValue(current, target, maxDelta) { return current < target ? Math.min(target, current + maxDelta) : Math.max(target, current - maxDelta); }
     let distanceAlong = 0, speed = 0, laneOffset = 0, vehicleYaw = 0, vehicleYawRate = 0, driftAngle = 0, nitro = .35, boostTimer = 0, driftTime = 0, drifting = false, driftQualityTime = 0, driftQualityElapsed = 0, playerPreviousDistance = 0, playerPreviousLaneOffset = 0;
+    let reversing = false;
     let elapsed = 0, bestTime = Number(localStorage.getItem(trackBestKey()) || (selectedTrackIndex === 0 ? localStorage.getItem('ur_neon_best') : '0') || 0), gameState = 'menu', countdownElapsed = 0, finishTime = 0, cameraMode = 0, toastTimer = 0;
     let playerSpecialTimer = 0, playerSpecialCooldown = 0, playerCruiseTimer = 0, playerDriftExitTimer = 0, playerAbilityName = '';
     let gameMode = 'timeattack', totalLaps = 1, difficulty = 'normal', raceStartDistance = 0, playerHitCooldown = 0, barrierHitCooldown = 0;
@@ -2692,7 +2819,8 @@ export async function startMainEngine() {
         return; const game = $('game'); game.classList.remove('screen-shake'); void game.offsetWidth; game.classList.add('screen-shake'); }
     function setSoundEnabled(value) { soundEnabled = !!value; localStorage.setItem('ur_sound_enabled', String(soundEnabled)); $('soundBtn').textContent = t(soundEnabled ? 'hud.soundOn' : 'hud.soundOff'); if (engineGain && engineCtx)
         engineGain.gain.setTargetAtTime(soundEnabled && gameState === 'racing' ? .025 + speed / 6000 : 0.0001, engineCtx.currentTime, .08); if (sfxBus && engineCtx)
-        sfxBus.gain.setTargetAtTime(soundEnabled ? audioVolume : 0, engineCtx.currentTime, .08); }
+        sfxBus.gain.setTargetAtTime(soundEnabled ? audioVolume : 0, engineCtx.currentTime, .08); if (!soundEnabled)
+        podiumAudio?.stop(); }
     function applyGraphicsQuality() { renderer.setPixelRatio(getRendererPixelRatio(graphicsQuality, devicePixelRatio || 1, window.__UR_RENDER_SCALE__ || 1) * (podiumResolution?.scale ?? 1)); renderer.shadowMap.enabled = false; renderer.shadowMap.type = graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap; renderer.setSize(innerWidth, innerHeight, false); }
     function showToast(message) { $('toast').textContent = message; $('toast').classList.add('show'); toastTimer = 1.8; }
     function updateBestUI() { $('bestTime').textContent = bestTime > 0 ? fmtTime(bestTime) : '--:--.---'; }
@@ -2822,6 +2950,7 @@ export async function startMainEngine() {
     function resetCar(full = false) { if (full) {
         distanceAlong = raceStartDistance;
         speed = 0;
+        reversing = false;
         elapsed = 0;
         nitro = .35;
     }
@@ -2923,6 +3052,7 @@ export async function startMainEngine() {
         if (engineCtx && engineCtx.state === 'suspended')
             engineCtx.resume();
         speed = 0;
+        reversing = false;
         updateSpeedDisplay();
         nitro = .35;
         boostTimer = 0;
@@ -3149,6 +3279,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
     $('gpSkipBtn').addEventListener('click', event => { event.currentTarget.blur(); requestGrandPrixSkip(); });
     $('podiumSkipBtn').addEventListener('click', () => {
         if (podium?.skip()) {
+            podiumAudio?.stop();
             updatePodiumControls();
             $('podiumControls').focus({ preventScroll: true });
         }
@@ -3173,7 +3304,8 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
     $('settingEffects').addEventListener('change', e => { effectsEnabled = e.target.checked; localStorage.setItem('ur_effects', String(effectsEnabled)); if (!effectsEnabled)
         $('speedFx').className = 'speed-fx'; });
     $('settingShake').addEventListener('change', e => { cameraShakeEnabled = e.target.checked; localStorage.setItem('ur_camera_shake', String(cameraShakeEnabled)); });
-    $('settingVolume').addEventListener('input', e => { audioVolume = clamp(Number(e.target.value), 0, 1); localStorage.setItem('ur_volume', String(audioVolume)); $('volumeValue').textContent = `${Math.round(audioVolume * 100)}%`; if (engineCtx) {
+    $('settingVolume').addEventListener('input', e => { audioVolume = clamp(Number(e.target.value), 0, 1); localStorage.setItem('ur_volume', String(audioVolume)); $('volumeValue').textContent = `${Math.round(audioVolume * 100)}%`; if (audioVolume <= .001)
+        podiumAudio?.stop(); if (engineCtx) {
         if (sfxBus)
             sfxBus.gain.setTargetAtTime(soundEnabled ? audioVolume : 0, engineCtx.currentTime, .04);
         if (engineGain)
@@ -3261,7 +3393,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
     const cameraPos = new THREE.Vector3(), lookPos = new THREE.Vector3(), cameraFocus = new THREE.Vector3(), targetQuat = new THREE.Quaternion();
     let qaAutopilot = false;
     // QA autopilot (only reachable through window.GP26_QA): proportional steering toward the road heading.
-    function qaAutopilotInput(base) { const desired = trackYawAt(distanceAlong + 14) + clamp(.03 * laneOffset, -.25, .25); const err = wrapAngle(desired - vehicleYaw); return { ...base, throttle: true, brake: false, steering: clamp(-err * 6, -1, 1) }; }
+    function qaAutopilotInput(base) { const desired = trackYawAt(distanceAlong + 14) + clamp(.03 * laneOffset, -.25, .25); const err = wrapAngle(desired - vehicleYaw); return { ...base, throttle: true, brake: false, hardBrake: false, steering: clamp(-err * 6, -1, 1) }; }
     function updateCar(dt) {
         const perf = performanceFor(selectedCar);
         const previousDistance = distanceAlong;
@@ -3274,7 +3406,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         // A clean, sustained drift gains 15–20% more charge than v1.6.0;
         // input and minimum speed gates still prevent passive/idle charging.
         const driftQuality = steerStrength * (.90 + .10 * speedQuality);
-        const wantsDrift = controls.drift && Math.abs(steer) > .12 && speed > 16 && driftQuality > .025;
+        const wantsDrift = !reversing && controls.drift && Math.abs(steer) > .12 && speed > 16 && driftQuality > .025;
         drifting = wantsDrift;
         if (drifting && !wasDriftingAudio)
             playSfx('driftOn');
@@ -3337,12 +3469,9 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         const corner = getCornerFactor();
         const cornerSkill = clamp(corner + (perf.handling * abilityHandling / BASE_PERFORMANCE.handling - 1) * .42, .70, 1.04);
         const traction = cornerTractionState(speed, cornerSkill, perf.grip, drifting);
-        if (throttle)
-            speed += playerBaseAcceleration * abilityAccel * traction.longitudinalGrip * dt;
-        else
-            speed -= 2.1 * dt;
-        if (brake)
-            speed -= perf.braking * dt;
+        const signedSpeed = stepLongitudinalSpeed(reversing ? -speed : speed, controls, playerBaseAcceleration * abilityAccel * traction.longitudinalGrip, perf.braking, 2.1, dt);
+        reversing = signedSpeed < 0;
+        speed = Math.abs(signedSpeed);
         if (ability === 'aero-specter' && cornerSkill > .965 && speed > 65) {
             abilityMax *= 1.08;
             playerAbilityName = 'AERO HIGH-SPEED MODE';
@@ -3361,16 +3490,17 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         }
         else
             playerCruiseTimer = Math.max(0, playerCruiseTimer - dt * 1.8);
+        const canApplyBoost = !brake && !reversing;
         if (playerSpecialTimer > 0) {
             playerSpecialTimer = Math.max(0, playerSpecialTimer - dt);
-            if (ability === 'turbo-lynx') {
+            if (ability === 'turbo-lynx' && canApplyBoost) {
                 speed += playerBaseAcceleration * .08 * dt;
                 maxSpeed *= 1.02;
                 playerAbilityName = 'TURBO LYNX · BOOST';
             }
         }
         playerSpecialCooldown = Math.max(0, playerSpecialCooldown - dt);
-        const usingNitro = controls.nitro && nitro > .005;
+        const usingNitro = canApplyBoost && controls.nitro && nitro > .005;
         if (usingNitro && !wasUsingNitroAudio) {
             playSfx('nitro');
             triggerFlash();
@@ -3382,7 +3512,8 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         boostTimer = nitroState.boostTimer;
         if (boostTimer > 0) {
             maxSpeed *= abilityNitroPower;
-            speed += abilityNitroAccel * traction.longitudinalGrip * dt;
+            if (canApplyBoost)
+                speed += abilityNitroAccel * traction.longitudinalGrip * dt;
         }
         speed = Math.min(speed, maxSpeed);
         speed = Math.max(0, speed);
@@ -3403,9 +3534,11 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         const driftYawBonus = drifting ? lerp(DRIFT_YAW_BONUS_LOW, DRIFT_YAW_BONUS_HIGH, smoothstep01((speed - 10) / 30)) : 1;
         const steeringAuthority = steeringYawRateForSpeed(speed) * handlingRatio * driftYawBonus;
         // Releasing A/D stops the rotation; the heading stays where the player left it.
-        const targetYawRate = -steerInput * steeringAuthority;
-        const yawResponse = 1 - Math.exp(-dt / steeringResponseForSpeed(speed, drifting));
-        vehicleYawRate = lerp(vehicleYawRate, targetYawRate, yawResponse);
+        const direction = reversing ? -1 : 1;
+        const targetYawRate = -steerInput * steeringAuthority * direction;
+        const yawResponse = 1 - Math.exp(-dt / steeringResponseForSpeed(speed, drifting, brake));
+        // Discard residual yaw at a stop, and let the response follow the changing speed while braking.
+        vehicleYawRate = speed === 0 ? 0 : clamp(lerp(vehicleYawRate, targetYawRate, yawResponse), -steeringAuthority, steeringAuthority);
         vehicleYaw = wrapAngle(vehicleYaw + vehicleYawRate * dt);
         let headingOffset = wrapAngle(vehicleYaw - roadYaw);
         // The previous player model calculated driftAngle but never applied it to
@@ -3425,8 +3558,8 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         playerDriftSlip = lerp(playerDriftSlip, driftSlipTarget, 1 - Math.exp(-dt / (drifting ? .18 : .32)));
         const driftSlip = playerDriftSlip;
         const travelError = wrapAngle(headingOffset + driftSlip);
-        const forwardSpeed = speed * Math.cos(travelError);
-        const lateralSpeed = -speed * Math.sin(travelError);
+        const forwardSpeed = direction * speed * Math.cos(travelError);
+        const lateralSpeed = -direction * speed * Math.sin(travelError);
         distanceAlong += forwardSpeed * dt;
         const requestedLane = laneOffset + lateralSpeed * dt;
         const safeRoadLimit = roadLaneLimit(selectedCar, wrapAngle(headingOffset + driftAngle));
@@ -3438,11 +3571,11 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
             // side=+1 is the right barrier, -1 the left one. Positive yaw turns left,
             // so turning *away* from a barrier means adding side*angle.
             const side = edgeContact.hit ? edgeContact.side : pressedSide;
-            const intoWall = Math.max(0, -side * headingOffset);
+            const intoWall = Math.max(0, -side * direction * headingOffset);
             if (edgeContact.hit) {
                 const yawBeforeImpact = vehicleYaw;
-                headingOffset += side * (intoWall * (.55 + edgeContact.strength * .30) + .012 + edgeContact.strength * .045);
-                vehicleYawRate = side * (.10 + edgeContact.strength * .30 + edgeContact.rebound * .010);
+                headingOffset += side * direction * (intoWall * (.55 + edgeContact.strength * .30) + .012 + edgeContact.strength * .045);
+                vehicleYawRate = side * direction * (.10 + edgeContact.strength * .30 + edgeContact.rebound * .010);
                 speed = Math.max(0, speed - edgeContact.speedLoss);
                 playSfx('rail');
                 // Only an actual barrier impact deflects the heading; A/D is otherwise the sole steering source.
@@ -3502,7 +3635,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         car.rotation.z = lerp(car.rotation.z, drifting ? -steer * .105 : 0, 1 - Math.exp(-5.8 * dt));
         for (const wheel of wheels) {
             wheel.pivot.rotation.y = wheel.front ? -steerInput * (drifting ? .27 : .20) : 0;
-            wheel.tire.rotation.x -= speed * dt / .48;
+            wheel.tire.rotation.x -= direction * speed * dt / .48;
         }
         const activeFlame = usingNitro && speed > 18;
         for (const flame of flames) {
@@ -3576,7 +3709,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
             return;
         const preset = getAIDifficultyConfig(difficulty);
         const playerEnvelopeNow = vehicleEnvelope(selectedCar, wrapAngle(playerBodyYaw(vehicleYaw, driftAngle) - trackYawAt(distanceAlong)));
-        const player = { id: 'player', isPlayer: true, style: selectedCar, distance: distanceAlong, previousDistance: playerPreviousDistance, laneOffset, previousLaneOffset: playerPreviousLaneOffset, targetLane: laneOffset, speed, finished: playerFinished, envelope: playerEnvelopeNow };
+        const player = { id: 'player', isPlayer: true, style: selectedCar, distance: distanceAlong, previousDistance: playerPreviousDistance, laneOffset, previousLaneOffset: playerPreviousLaneOffset, targetLane: laneOffset, speed: reversing ? -speed : speed, finished: playerFinished, envelope: playerEnvelopeNow };
         // Preserve each previous-frame position and the yaw-expanded body envelope until swept contacts are resolved.
         for (const rival of aiCars)
             rival.envelope = vehicleEnvelope(rival.style, rival.driftAngle);
@@ -3786,7 +3919,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
             if (playerHitCooldown > 0)
                 playerHitCooldown -= dt;
             if (!playerFinished) {
-                const playerBody = { id: 'player', style: selectedCar, speed, distance: distanceAlong, previousDistance: playerPreviousDistance, laneOffset, previousLaneOffset: playerPreviousLaneOffset, targetLane: laneOffset, finished: false };
+                const playerBody = { id: 'player', style: selectedCar, speed: reversing ? -speed : speed, minimumSpeed: reversing ? -REVERSE_SPEED_LIMIT : 0, distance: distanceAlong, previousDistance: playerPreviousDistance, laneOffset, previousLaneOffset: playerPreviousLaneOffset, targetLane: laneOffset, finished: false };
                 playerBody.envelope = vehicleEnvelope(selectedCar, wrapAngle(playerBodyYaw(vehicleYaw, driftAngle) - trackYawAt(distanceAlong)));
                 const playerLimit = roadLaneLimit(selectedCar, wrapAngle(playerBodyYaw(vehicleYaw, driftAngle) - trackYawAt(distanceAlong)));
                 for (const rival of aiCars) {
@@ -3810,7 +3943,8 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
                 distanceAlong = playerBody.distance;
                 playerPreviousDistance = playerBody.previousDistance;
                 laneOffset = playerBody.laneOffset;
-                speed = playerBody.speed;
+                speed = Math.abs(playerBody.speed);
+                reversing = playerBody.speed < 0;
                 vehicleYawRate *= .92;
             }
         }
@@ -3878,6 +4012,10 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         last = now;
         if (podium) {
             const renderFrame = podium.update(rawFrameMs / 1000);
+            if (podium.phase === 'show')
+                podiumAudio?.update(podium.presentationTime, soundEnabled && audioVolume > .001);
+            else
+                podiumAudio?.stop();
             updatePodiumControls();
             if (renderFrame) {
                 if (podium.phase === 'show')
@@ -3971,7 +4109,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
     camera.position.set(initial.p.x - initial.tangent.x * 18, initial.p.y + 8, initial.p.z - initial.tangent.z * 18);
     camera.lookAt(initial.p.x, initial.p.y + 1.5, initial.p.z);
     const startupChecks = { version: GAME_INFO.version, i18nReady: typeof t === 'function' && t('menu.ta.title') !== 'menu.ta.title', vehiclePreviewReady: typeof VehiclePreview === 'function', mainMenuCards: document.querySelectorAll('#menuScreen [data-main-menu]').length === 4, vehicleInputController: typeof resolveVehicleInput === 'function', inputManagerReady: inputManager.pressedKeyCount === 0 && Object.values(inputManager.state).every(value => value === false), driftBodyYaw: typeof speedDriftBodyAngleTarget === 'function' && Math.abs(speedDriftBodyAngleTarget(1, true, 90, 1, 1)) >= .45 && speedDriftBodyAngleTarget(-1, true, 90, 1, 1) >= .45 && Math.abs(speedDriftBodyAngleTarget(1, true, 20, 1, 1)) < Math.abs(speedDriftBodyAngleTarget(1, true, 90, 1, 1)), ghostMode: typeof setAIVehicleMode === 'function' && typeof setAIGhostVisuals === 'function' && !!$('aiVehicleModeSelect'), rankRewards: GP_POSITION_REWARDS.length === 10 && GP_POSITION_REWARDS[0] === 180 && GP_POSITION_REWARDS[9] === 100, impactScaledGuardrail: true, actualSpeedHud: typeof updateSpeedDisplay === 'function' && typeof speedKmhText === 'function', tracks: TRACKS.length === 20, cars: CAR_DATA.length === 20, originalFreeCarsPreserved: FREE_VEHICLE_IDS.length === 10 && FREE_VEHICLE_IDS.every(id => CAR_DATA.some(c => c.id === id) && !CAR_DATA.find(c => c.id === id).price), aiOpponents: aiCars.length === AI_OPPONENT_COUNT && AI_OPPONENT_COUNT === 25, gridSize: GRID_SIZE === aiCars.length + 1 && GRID_SIZE === 26, uniqueAiIds: new Set(aiCars.map(r => r.id)).size === aiCars.length, uniqueGridSlots: gridSlotsAreUnique(), aiVariationsFinite: aiCars.every(r => Number.isFinite(r.variation) && r.variation >= .975 && r.variation <= 1.023), allThemes: TRACKS.every(t => !!TRACK_THEMES[t.theme]), carProfiles: CAR_DATA.every(c => !!CAR_PROFILES[c.id]), distinctAiModels: new Set(aiCars.map(r => r.modelSignature)).size === aiCars.length, playerPerformance: BASE_PERFORMANCE.maxSpeed === 100 && BASE_PERFORMANCE.acceleration === 33.5, driftCharge: BASE_PERFORMANCE.driftChargeRate === .173, economyMigration: economy.schema === 3 && economy.ownedVehicleIds.length >= 10 && CAR_DATA.some(c => c.id === economy.equippedVehicleId), newVehiclePricing: CAR_DATA.slice(10).length === 10 && CAR_DATA.slice(10).every(c => c.price > 0 && c.price <= 2000 && !!c.specialAbility), allVehiclesPricedUniquely: new Set(CAR_DATA.slice(10).map(c => c.price)).size === 10, economyRewardProtection: typeof purchaseVehicle === 'function' && typeof gpRunReward === 'function' && typeof timeAttackReward === 'function' && !('dailyRewardedRuns' in economy) && GP_ROUND_REWARDS.length === 10, physics: typeof cornerTractionState === 'function' && typeof resolveRacerCollision === 'function' && typeof sweptPlanarContact === 'function' && typeof resolveRoadEdgeContact === 'function' && PHYSICS_FIXED_DT === 1 / 120, grandPrixClassification: typeof recordGrandPrixClassification === 'function' && typeof getCareerClassification === 'function', trackLength: trackLength >= 5200 && trackLength <= 5600 };
-    window.ULTIMATE_RACING_DIAGNOSTICS = Object.freeze({ version: GAME_INFO.version, gameName: GAME_INFO.name, gridSize: GRID_SIZE, get grid() { return gridSnapshot(); }, get standings() { return getStandings().map((r, i) => ({ position: i + 1, id: r.id, progress: Math.round(r.progress * 10) / 10, speed: Math.round(r.speed * 10) / 10, finished: r.finished })); }, get aiDifficulty() { return difficulty; }, get contacts() { return { ...raceContactStats }; }, get gameState() { return gameState; }, get language() { return getLanguage(); }, get activeScreen() { return activeScreen; }, get preview() { return vehiclePreview ? vehiclePreview.stats() : null; }, startupChecks: Object.freeze(startupChecks), get status() { return Object.values(startupChecks).every(Boolean) ? 'PASS' : 'CHECK'; }, get currentTrack() { return selectedTrack.name; }, get trackLength() { return Math.round(trackLength); }, get carCount() { return CAR_DATA.length; }, get aiCount() { return aiCars.length; }, get physicsHz() { return 1 / PHYSICS_FIXED_DT; }, get road() { return { width: builtRoadWidth, mode: roadWidthMode, gameMode, timeAttackWidth: roadWidthForMode('timeattack'), grandPrixWidth: roadWidthForMode('grandprix'), playerLaneLimit: Math.round(roadLaneLimit(selectedCar) * 1000) / 1000, aiLaneMax: aiCars.length ? Math.round(Math.max(...aiCars.map(r => Math.abs(r.laneOffset))) * 1000) / 1000 : 0 }; }, get handling() { return { speed: Math.round(speed * 100) / 100, yawRate: Math.round(vehicleYawRate * 10000) / 10000, driftAngle: Math.round(driftAngle * 10000) / 10000, drifting, steerInput: Math.round(steerInput * 1000) / 1000, laneOffset: Math.round(laneOffset * 1000) / 1000 }; }, get coins() { return economy.coins; }, get renderer() { return renderer.info.render ? { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles } : null; }, get raceFlow() { return raceFlowDiagnostics(); }, get podium() { return podium ? { ...podium.diagnostics(), resolutionScale: podiumResolution.scale } : null; } });
+    window.ULTIMATE_RACING_DIAGNOSTICS = Object.freeze({ version: GAME_INFO.version, gameName: GAME_INFO.name, gridSize: GRID_SIZE, get grid() { return gridSnapshot(); }, get standings() { return getStandings().map((r, i) => ({ position: i + 1, id: r.id, progress: Math.round(r.progress * 10) / 10, speed: Math.round(r.speed * 10) / 10, finished: r.finished })); }, get aiDifficulty() { return difficulty; }, get contacts() { return { ...raceContactStats }; }, get gameState() { return gameState; }, get language() { return getLanguage(); }, get activeScreen() { return activeScreen; }, get preview() { return vehiclePreview ? vehiclePreview.stats() : null; }, startupChecks: Object.freeze(startupChecks), get status() { return Object.values(startupChecks).every(Boolean) ? 'PASS' : 'CHECK'; }, get currentTrack() { return selectedTrack.name; }, get trackLength() { return Math.round(trackLength); }, get carCount() { return CAR_DATA.length; }, get aiCount() { return aiCars.length; }, get physicsHz() { return 1 / PHYSICS_FIXED_DT; }, get road() { return { width: builtRoadWidth, mode: roadWidthMode, gameMode, timeAttackWidth: roadWidthForMode('timeattack'), grandPrixWidth: roadWidthForMode('grandprix'), playerLaneLimit: Math.round(roadLaneLimit(selectedCar) * 1000) / 1000, aiLaneMax: aiCars.length ? Math.round(Math.max(...aiCars.map(r => Math.abs(r.laneOffset))) * 1000) / 1000 : 0 }; }, get handling() { return { speed: Math.round(speed * 100) / 100, reversing, yawRate: Math.round(vehicleYawRate * 10000) / 10000, driftAngle: Math.round(driftAngle * 10000) / 10000, drifting, steerInput: Math.round(steerInput * 1000) / 1000, laneOffset: Math.round(laneOffset * 1000) / 1000 }; }, get coins() { return economy.coins; }, get renderer() { return renderer.info.render ? { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles } : null; }, get raceFlow() { return raceFlowDiagnostics(); }, get podium() { return podium ? { ...podium.diagnostics(), resolutionScale: podiumResolution.scale } : null; } });
     // 2.2.5 QA-only hooks (test automation). Installed only when the page URL has ?qa=1; never in normal play.
     if (new URLSearchParams(location.search).get('qa') === '1') {
         const warpRivals = m => { for (const r of aiCars) {
@@ -3984,6 +4122,55 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         const warpPlayer = m => { distanceAlong += m; playerPreviousDistance = distanceAlong; };
         window.GP26_QA = Object.freeze({
             autopilot(on = true) { qaAutopilot = !!on; return qaAutopilot; },
+            startRoute(indices) {
+                if (indices.length < 2 || indices.length > TRACKS.length || new Set(indices).size !== indices.length ||
+                    indices.some(index => !Number.isInteger(index) || !TRACKS[index]))
+                    return false;
+                gpRoute = [...indices];
+                $('gpTrackCount').value = String(indices.length);
+                beginRace('grandprix', true);
+                return true;
+            },
+            alignPlayer(distance = distanceAlong) {
+                distanceAlong = distance;
+                playerPreviousDistance = distance;
+                laneOffset = 0;
+                playerPreviousLaneOffset = 0;
+                vehicleYaw = trackYawAt(distance);
+                vehicleYawRate = 0;
+                steerInput = 0;
+                playerDriftSlip = 0;
+            },
+            player() { return { distance: distanceAlong, speed: reversing ? -speed : speed, yaw: vehicleYaw, yawRate: vehicleYawRate }; },
+            trackGeometry() {
+                const mesh = trackWorld.getObjectByName('track-road'), points = mesh.geometry.getAttribute('position'), indices = mesh.geometry.index;
+                let minTriangle = Infinity, minClearance = Infinity, minWidth = Infinity, maxWidth = 0, minRadius = Infinity, maxGrade = 0;
+                for (let i = 0; i < indices.count; i += 3) {
+                    const a = indices.getX(i), b = indices.getX(i + 1), c = indices.getX(i + 2);
+                    const area = (points.getZ(b) - points.getZ(a)) * (points.getX(c) - points.getX(a)) -
+                        (points.getX(b) - points.getX(a)) * (points.getZ(c) - points.getZ(a));
+                    minTriangle = Math.min(minTriangle, area);
+                }
+                for (let i = 0; i < points.count; i += 2) {
+                    const width = Math.hypot(points.getX(i) - points.getX(i + 1), points.getZ(i) - points.getZ(i + 1));
+                    minWidth = Math.min(minWidth, width);
+                    maxWidth = Math.max(maxWidth, width);
+                    minClearance = Math.min(minClearance, points.getY(i) - trackWorld.userData.groundY);
+                    const a = trackFrameAt(i / 2 * trackLength / roadSamples), b = trackFrameAt((i / 2 + 1) * trackLength / roadSamples);
+                    const angle = Math.abs(wrapAngle(Math.atan2(b.tangent.z, b.tangent.x) - Math.atan2(a.tangent.z, a.tangent.x)));
+                    if (angle > 1e-6)
+                        minRadius = Math.min(minRadius, trackLength / roadSamples / angle);
+                    maxGrade = Math.max(maxGrade, Math.abs(a.tangent.y) / Math.hypot(a.tangent.x, a.tangent.z));
+                }
+                let groundCount = 0, circleMeshes = 0;
+                scene.traverse(node => { if (node.name === 'track-ground')
+                    groundCount++; if (node.geometry?.type === 'CircleGeometry')
+                    circleMeshes++; });
+                return { minTriangle, minClearance, minWidth, maxWidth, minRadius, maxGrade, groundCount, circleMeshes,
+                    groundColor: groundMaterial.color.getHexString(), shoreBlend: groundWater.blend.value,
+                    shorePatches: groundWater.current.value.filter(patch => patch.z > 0).length,
+                    outgoingScenery: fadingTrackSceneries.filter(fade => fade.direction < 0).length };
+            },
             warpField(m) { warpPlayer(m); warpRivals(m); },
             warpPlayer, warpAI: warpRivals,
             placeAIBeforeLine(ids, gaps) { const line = finishLineDistance(); ids.forEach((id, i) => { const r = aiCars.find(c => c.id === id); if (!r || r.finished)
@@ -3995,7 +4182,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
                 r.previousDistance = r.distance;
                 r.progress = r.distance - r.startDistance;
             } },
-            setSpeed(v) { speed = Number(v) || 0; },
+            setSpeed(v) { speed = Math.abs(Number(v) || 0); reversing = Number(v) < 0; },
             setAISpeed(v) { for (const r of aiCars)
                 if (!r.finished)
                     r.speed = Number(v) || 0; },

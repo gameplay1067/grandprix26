@@ -22,6 +22,7 @@ export interface VehiclePerformance extends VehicleBasePerformance { readonly gr
 export interface VehicleInput {
   readonly throttle: boolean;
   readonly brake: boolean;
+  readonly hardBrake: boolean;
   readonly steering: -1 | 0 | 1;
   readonly drift: boolean;
   readonly nitro: boolean;

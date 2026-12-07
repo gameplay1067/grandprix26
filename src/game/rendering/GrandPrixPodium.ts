@@ -12,6 +12,90 @@ export const PODIUM_SKIP_DELAY = 5;
 export const PODIUM_EXIT_DURATION = 4.8;
 export const PODIUM_RESULTS_HOLD = 4.2;
 export const PODIUM_AFTERGLOW_DURATION = 4.5;
+const TROPHY_APPEARS_AT = 10.7;
+const TROPHY_HANDOFF_AT = 13.25;
+const CROWD_CHEER_AT = 21.9;
+const RANK_SOUND_TIMES = [0, TROPHY_HANDOFF_AT, CROWD_CHEER_AT] as const;
+
+/** Original synthesized cues routed through the game's existing effects mixer. */
+export class PodiumAudio {
+  private nextCue = 0;
+  private active: AudioBufferSourceNode | null = null;
+
+  constructor(private readonly context: AudioContext, private readonly bus: GainNode) {}
+
+  update(time: number, audible: boolean): void {
+    if (!audible) this.stop();
+    while (this.nextCue < RANK_SOUND_TIMES.length && time >= RANK_SOUND_TIMES[this.nextCue]) {
+      const cue = this.nextCue++;
+      if (audible && time - RANK_SOUND_TIMES[cue] < .65) this.play(cue);
+    }
+  }
+
+  stop(): void {
+    const source = this.active;
+    if (!source) return;
+    this.active = null;
+    source.onended = null;
+    source.stop();
+    source.disconnect();
+  }
+
+  private play(cue: number): void {
+    this.stop();
+    const rate = this.context.sampleRate;
+    const duration = [2.45, 2.15, 4.25][cue];
+    const buffer = this.context.createBuffer(2, Math.round(rate * duration), rate);
+    const chord = cue === 0 ? [392, 494, 587, 784, 988] : [523.25, 659.25, 783.99, 1046.5];
+    const clappers = Array.from({ length: 10 }, (_, index) => ({
+      delay: index * .046 + Math.random() * .09, period: .27 + Math.random() * .22,
+      pan: index / 9, strength: .045 + Math.random() * .038,
+    }));
+    for (let channel = 0; channel < 2; channel++) {
+      const output = buffer.getChannelData(channel);
+      let lastNoise = 0, lowNoise = 0, voicePhase = 0;
+      for (let i = 0; i < output.length; i++) {
+        const time = i / rate, noise = Math.random() * 2 - 1;
+        let value = 0;
+        if (cue < 2) {
+          for (let note = 0; note < chord.length; note++) {
+            const age = time - note * (cue === 0 ? .19 : .11);
+            if (age < 0) break;
+            const phase = age * chord[note] * Math.PI * 2;
+            const envelope = Math.min(1, age / .035) * Math.exp(-age * (cue === 0 ? 3.3 : 2.65));
+            value += (Math.sin(phase) + Math.sin(phase * (cue === 0 ? 2 : 2.76)) * .23) * envelope * .15;
+          }
+          if (cue === 0) value += (noise - lastNoise) * Math.exp(-((time - .95) ** 2) * 19) * .031;
+        } else {
+          // Stagger independent hands across stereo. A slower filtered crowd
+          // swell and rising calls sit behind the short, bright clap transients.
+          for (const hand of clappers) {
+            const age = time - hand.delay;
+            if (age < 0) continue;
+            const clap = age % hand.period;
+            const pan = channel === 0 ? 1 - hand.pan : hand.pan;
+            value += (noise - lastNoise) * Math.min(1, clap * 1000) * Math.exp(-clap * 85) * hand.strength * (.4 + pan * .6);
+          }
+          lowNoise += (noise - lowNoise) * .12;
+          voicePhase += (245 + channel * 34 + 99 * Math.sin(time * 2.2)) * Math.PI * 2 / rate;
+          const swell = scale01(time, .17, 1.15) * (1 - scale01(time, 2.1, 4.2));
+          value += swell * (lowNoise * .36 + Math.sin(voicePhase) * Math.sin(time * 13 + channel) * .031);
+        }
+        lastNoise = noise;
+        output[i] = value * (1 - scale01(time, duration - .4, duration));
+      }
+    }
+    const source = this.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.bus);
+    source.onended = () => {
+      source.disconnect();
+      if (this.active === source) this.active = null;
+    };
+    this.active = source;
+    source.start();
+  }
+}
 
 export type PodiumPhase = 'show' | 'results' | 'exit' | 'aftermath';
 export const podiumSkipAvailable = (phase: PodiumPhase, time: number): boolean =>
@@ -65,9 +149,9 @@ const CAMERA_SHOTS = [
   [0, -5.3, 8.3, 37, 0, 3.3, -1],
   [4.8, 2.8, 6.25, 28.7, 0, 2.5, -.6],
   [9.8, 2.8, 6.0, 28.7, -.35, 2.5, -.5],
-  [14.2, -4.7, 6.5, 30, -2.1, 2.45, -.45],
-  [19, -4.4, 6.4, 31.5, -1.9, 2.9, -.5],
-  [23.9, 4.8, 6.5, 30, 2.1, 2.45, -.45],
+  [14.2, -6.8, 6.5, 29, -7.1, 2.45, -.45],
+  [19, -6.4, 6.4, 31, -5.6, 2.9, -.5],
+  [23.9, 6.2, 6.5, 30, 6.1, 2.45, -.45],
   [29, 3.3, 7.65, 35, .4, 3.6, -1.6],
   [35.8, -3.9, 7.1, 38, 0, 6.6, -1.3],
   [43.4, -.8, 8.0, 37, 0, 5.6, -1.55],
@@ -165,7 +249,7 @@ export class GrandPrixPodium {
     this.placedBottle = new THREE.Vector3();
     this.sprayOrigins = [new THREE.Vector3(), new THREE.Vector3()];
     this.exitAim = new THREE.Vector3();
-    this.handoffs = Array.from({ length: 5 }, () => new THREE.Vector3());
+    this.handoffs = Array.from({ length: 2 }, () => new THREE.Vector3());
     this.pointTint = new THREE.Color();
     this.stage = new THREE.Group();
     this.quietProps = new THREE.Group();
@@ -448,23 +532,23 @@ export class GrandPrixPodium {
     if (this.direct) return { rank: entry.position, x, top, tint, car, shadow, wheels, door, driver: null, team: [] };
     const firstX = x + side * (offset + .20);
     const markX = x + side * 1.48;
-    const driverGesture: PodiumGesture = index === 0 ? 'bottle' : index === 1 ? 'highFive' : 'trophy';
+    const driverGesture: PodiumGesture = index === 0 ? 'bottle' : index === 1 ? 'trophy' : 'clap';
     const driver = this.performer(
       { x: markX, y: top, z: 3.36, color: entry.color, role: 'driver', gesture: driverGesture, seed: 3 + index * 9, facing: facing(-side * .74, 1) },
-      { x: firstX, y: top, z: .22, heading: facing(side, .2) }, 2.3 + .25 * index, [4.6, 11.4, 21.4][index], true, side,
+      { x: firstX, y: top, z: .22, heading: facing(side, .2) }, 2.3 + .25 * index, [4.6, TROPHY_HANDOFF_AT, CROWD_CHEER_AT][index], true, side,
     );
     door.position.set(x + side * (offset - .05), top + 1.07, .75);
     const gestures: PodiumGesture[][] = [
-      ['bottle', 'point', 'pump', 'cheer'], ['highFive', 'shoulder', 'cheer', 'clap'], ['present', 'pump', 'cheer', 'wave'],
+      ['bottle', 'point', 'pump', 'cheer'], ['present', 'clap', 'cheer', 'clap'], ['cheer', 'clap', 'cheer', 'clap'],
     ];
     const team = gestures[index].map((gesture, member) => {
       const dx = [side * (index === 0 ? 3.0 : 2.42), -side * 2.65, side * 4.05, -side * 4.12][member];
       const z = [index === 0 ? 3.62 : 3.05, 3.45, 2.45, 4.48][member];
       return this.performer(
-        { x: x + dx, y: top, z, color: member === 0 && index === 2 ? 0x5b8498 : entry.color, role: 'crew', gesture, seed: 10 + index * 11 + member, facing: facing(markX - x - dx, 1.5) },
+        { x: x + dx, y: top, z, color: member === 0 && index === 1 ? 0x5b8498 : entry.color, role: 'crew', gesture, seed: 10 + index * 11 + member, facing: facing(markX - x - dx, 1.5) },
         { x: x + dx * 1.10, y: top, z: z + .52, heading: facing(-dx, -.5) },
         [3.4, 8.9, 16][index] + .19 * member,
-        [4.8, 11.6, 19.6][index] + .23 * member, true, side,
+        [4.8, 11.6, CROWD_CHEER_AT][index] + .23 * member, true, side,
       );
     });
     return { rank: entry.position, x, top, tint, car, shadow, wheels, door, driver, team };
@@ -692,6 +776,7 @@ export class GrandPrixPodium {
     const lookUp = scale01(time, 32.8, 37.5) * (1 - scale01(time, 46, 50));
     const champagneLift = scale01(time, 4.9, 6.4) * (1 - scale01(time, 10.8, 13.2)) * .18;
     const revealLift = scale01(time, 39, 44) * (1 - scale01(time, 48.3, 51.5)) * .25;
+    const thirdPlaceCheer = scale01(time, CROWD_CHEER_AT, 23) * (1 - scale01(time, 26, 28));
     const finale = scale01(time, 48, 50.7) * (1 - scale01(time, 56, 60)) * .36;
     const cheer = scale01(time, 27, 30) * .19 + champagneLift + revealLift + finale;
     for (const actor of this.performers) {
@@ -719,6 +804,7 @@ export class GrandPrixPodium {
       }
       const variation = .61 + .28 * Math.sin(time * .83 + p.seed);
       p.cue = scale01(time, cueAt, cueAt + .9) * clamp(variation + cheer, 0, 1);
+      if (p.role === 'guest' && (p.gesture === 'clap' || p.gesture === 'cheer')) p.cue = Math.max(p.cue, thirdPlaceCheer * .95);
       if (p.gesture === 'bottle' || p.gesture === 'trophy') p.cue = Math.max(p.cue, scale01(time, cueAt, cueAt + 1.1) * .86);
       const watcher = p.seed % 5 !== 0;
       const fireworks = scale01(time, 49.9, 51.6) * (1 - scale01(time, 55.8, 58.7));
@@ -729,32 +815,21 @@ export class GrandPrixPodium {
       p.lookZ = lerp(p.lookZ, BOARD_Z, peak);
     }
 
-    const second = this.halls[1], third = this.halls[2];
-    this.pairHands(second.driver!.person, second.team[0].person, time, 12.85, 1.70, 2.65, this.handoffs[0], .9);
-    this.pairHands(second.driver!.person, second.team[0].person, time, 18.45, 1.74, 2.8, this.handoffs[0], .7);
-    this.pairHands(third.driver!.person, third.team[0].person, time, 21.7, 1.31, 3.23, this.handoffs[1], 1.6);
-    const partner = second.team[0].person;
-    const driver = second.driver!.person;
-    const shoulder = scale01(time, 15.1, 15.85) * (1 - scale01(time, 17.7, 18.25));
-    if (shoulder) {
-      driver.x = lerp(driver.x, partner.x + .59, shoulder);
-      driver.heading = turnToward(driver.heading, Math.PI, shoulder);
-      partner.heading = turnToward(partner.heading, Math.PI, shoulder);
-      driver.rightTarget = this.handoffs[3].set(partner.x + .21, partner.y + 1.43, partner.z + .06);
-      partner.rightTarget = this.handoffs[4].set(driver.x - .17, driver.y + 1.43, driver.z + .03);
-    }
+    const second = this.halls[1];
+    this.pairHands(second.driver!.person, second.team[0].person, time, TROPHY_HANDOFF_AT);
   }
 
-  private pairHands(first: PodiumPerson, second: PodiumPerson, time: number, at: number, y: number, z: number, target: Three.Vector3, duration: number): void {
+  private pairHands(first: PodiumPerson, second: PodiumPerson, time: number, at: number): void {
     const raise = scale01(time, at - .9, at);
-    const lower = 1 - scale01(time, at + duration * .35, at + duration);
+    const lower = 1 - scale01(time, at + .40, at + 1.5);
     const meet = raise * lower;
     if (meet <= 0) return;
     const middle = (first.x + second.x) * .5;
+    const z = (first.z + second.z) * .5;
     // Each hand pauses on its own side for the wind-up, joining at the sync point.
     for (const [index, p] of [first, second].entries()) {
-      const hand = index === 0 ? target : this.handoffs[2];
-      hand.set(lerp(p.x + Math.sign(middle - p.x) * .29, middle, meet), p.y + lerp(1.07, y, meet), lerp(p.z - .18, z, meet));
+      const hand = this.handoffs[index];
+      hand.set(lerp(p.x + Math.sign(middle - p.x) * .29, middle, meet), p.y + lerp(1.07, 1.36, meet), lerp(p.z - .18, z, meet));
       p.rightTarget = hand;
       p.heading = turnToward(p.heading, facing(middle - p.x, z - p.z), meet);
     }
@@ -841,14 +916,14 @@ export class GrandPrixPodium {
       }
     }
 
-    const third = this.halls[2];
+    const second = this.halls[1];
     const storyTime = show ? time : this.exitAt;
-    const holder = storyTime < 22.0 ? third.team[0].person : third.driver!.person;
-    this.trophy.visible = storyTime >= 18.7 && this.state !== 'aftermath';
+    const holder = storyTime < TROPHY_HANDOFF_AT + .18 ? second.team[0].person : second.driver!.person;
+    this.trophy.visible = storyTime >= TROPHY_APPEARS_AT && this.state !== 'aftermath';
     this.trophy.position.copy(holder.rightHand);
     this.trophy.position.y -= .08;
     this.trophy.rotation.y = holder.heading;
-    this.trophy.scale.setScalar(scale01(storyTime, 18.7, 19.4));
+    this.trophy.scale.setScalar(1.5 * scale01(storyTime, TROPHY_APPEARS_AT, TROPHY_APPEARS_AT + .6));
     if (show) {
       this.launchers.forEach((launcher, index) => {
         const side = index === 0 ? -1 : 1;
@@ -910,13 +985,14 @@ export class GrandPrixPodium {
       this.shot(lerp(previous[1], next[1], blend), lerp(previous[2], next[2], blend), lerp(previous[3], next[3], blend),
         lerp(previous[4], next[4], blend), lerp(previous[5], next[5], blend), lerp(previous[6], next[6], blend));
       const boardFrame = scale01(t, 34, 42);
-      this.resultsShot(scale01(t, 49, 50.5) * (1 - scale01(t, 55.6, 58.9)));
+      this.resultsShot(scale01(t, 49, 50.5));
       this.camera.position.lerp(this.cameraEye, boardFrame);
       this.aim.lerp(this.cameraAim, boardFrame);
     } else {
       const enteringResults = this.state === 'results' && !this.direct;
       const blend = enteringResults ? scale01(this.phaseTime, 0, 1.05) : 1;
-      this.resultsShot(this.direct && this.state === 'results' ? .45 * (1 - scale01(this.phaseTime, 0, 1.1)) : 0);
+      // Keep the established finale framing through the exit and results screen.
+      this.resultsShot(this.direct ? 0 : scale01(this.exitAt, 49, 50.5));
       this.camera.position.copy(this.cameraEye).lerp(this.exitEye, 1 - blend);
       this.aim.copy(this.cameraAim).lerp(this.exitAim, 1 - blend);
     }
@@ -924,6 +1000,7 @@ export class GrandPrixPodium {
   }
 
   get phase(): PodiumPhase { return this.state; }
+  get presentationTime(): number { return this.elapsed; }
   get boardVisible(): boolean { return this.board.visible; }
   get skipAvailable(): boolean { return podiumSkipAvailable(this.state, this.elapsed); }
 
@@ -1047,6 +1124,9 @@ export class GrandPrixPodium {
       rowsRevealed: Math.floor(this.rowsRevealed), splits: this.splitReveal, reward: this.rewardReveal,
       people: this.performers.filter(actor => actor.person.visible).length,
       particles: this.pointCount, aftermath: this.quietProps.visible,
+      gestures: this.halls.map(hall => hall.driver?.person.gesture ?? null),
+      trophyRank: this.trophy?.visible ? this.halls[1].rank : null,
+      camera: this.camera.position.toArray(),
     };
   }
 

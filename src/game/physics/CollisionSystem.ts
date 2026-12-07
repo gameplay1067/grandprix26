@@ -2,7 +2,7 @@ import { clamp } from '../utils/math.js';
 import type { VehicleDefinition } from '../types/VehicleTypes.js';
 
 export interface RoadEdgeContact { readonly laneOffset: number; readonly speedLoss: number; readonly cooldown: number; readonly hit: boolean; readonly side: number; readonly strength: number; readonly rebound: number; }
-export interface RacerCollisionBody { readonly id?: string; readonly style: VehicleDefinition; speed: number; laneOffset: number; targetLane?: number; distance: number; previousDistance?: number; }
+export interface RacerCollisionBody { readonly id?: string; readonly style: VehicleDefinition; readonly minimumSpeed?: number; speed: number; laneOffset: number; targetLane?: number; distance: number; previousDistance?: number; }
 export interface CollisionResolution { readonly impulse: number; readonly relativeNormal: number; readonly massA: number; readonly massB: number; }
 
 export function resolveRoadEdgeContact(currentLane: number,requestedLane: number,lateralSpeed: number,safeRoadLimit: number,cooldown: number): RoadEdgeContact{
@@ -34,8 +34,8 @@ export function resolveRacerCollision(a: RacerCollisionBody,b: RacerCollisionBod
   if(relativeNormal<0){
     const restitution=.14;
     impulse=-(1+restitution)*relativeNormal/(1/massA+1/massB);
-    a.speed=Math.max(0,a.speed-(impulse*sign)/massA);
-    b.speed=Math.max(0,b.speed+(impulse*sign)/massB);
+    a.speed=Math.max(a.minimumSpeed??0,a.speed-(impulse*sign)/massA);
+    b.speed=Math.max(b.minimumSpeed??0,b.speed+(impulse*sign)/massB);
   }
   const side=Math.abs(lateral)>.04?Math.sign(lateral):(String(a.id||'a').localeCompare(String(b.id||'b'))<=0?1:-1);
   const lateralOverlap=Math.max(0,halfWidth-Math.abs(lateral));

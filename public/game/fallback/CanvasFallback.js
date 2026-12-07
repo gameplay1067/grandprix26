@@ -2,6 +2,9 @@
 import { t as tr, getLanguage, setLanguage, onLanguageChange } from '../i18n/index.js';
 import { GAME_INFO } from '../core/GameConfig.js';
 import { InputManager } from '../input/InputManager.js';
+import { resolveVehicleInput } from '../vehicles/VehicleController.js';
+import { stepLongitudinalSpeed } from '../physics/VehiclePhysics.js';
+import { steeringYawRateForSpeed, steeringResponseForSpeed } from '../physics/DriftSystem.js';
 export function installCanvasFallback() {
     /* GRANDPRIX 26 boot guard + playable Canvas compatibility mode.
        This is activated when file:// module loading, the CDN, or WebGL initialization is blocked. */
@@ -213,20 +216,14 @@ export function installCanvasFallback() {
             }
             if (gameState === 'racing') {
                 elapsed += dt;
-                const left = keys.left ? -1 : 0, right = keys.right ? 1 : 0;
-                steer = right + left;
-                drifting = !!(keys.drift && steer !== 0 && playerSpeed > 18);
-                if (keys.accelerate)
-                    playerSpeed = Math.min(100, playerSpeed + 42.2 * dt);
-                else
-                    playerSpeed = Math.max(0, playerSpeed - 5.2 * dt);
-                if (keys.brake)
-                    playerSpeed = Math.max(0, playerSpeed - 58 * dt);
-                if (drifting)
-                    playerSpeed = Math.max(playerSpeed, playerSpeed * .95);
-                const visualTarget = steer * (drifting ? .48 : .16);
-                carVisualAngle += (visualTarget - carVisualAngle) * (1 - Math.exp(-dt / (drifting ? .12 : .20)));
-                if (keys.nitro && nitro > .01) {
+                const controls = resolveVehicleInput(keys);
+                steer = controls.steering;
+                drifting = controls.drift && steer !== 0 && playerSpeed > 18;
+                playerSpeed = stepLongitudinalSpeed(playerSpeed, controls, 42.2, 58, 5.2, dt);
+                if (controls.throttle && playerSpeed > 100)
+                    playerSpeed = 100;
+                const usingNitro = controls.nitro && !controls.brake && playerSpeed >= 0 && nitro > .01;
+                if (usingNitro) {
                     nitro = Math.max(0, nitro - .24 * dt);
                     boost = Math.min(1.2, boost + dt);
                     playerSpeed = Math.min(115, playerSpeed + 29.2 * dt);
@@ -236,8 +233,12 @@ export function installCanvasFallback() {
                     if (drifting)
                         nitro = Math.min(1, nitro + .075 * dt);
                 }
-                lane = Math.max(-8, Math.min(8, lane + steer * (drifting ? 8.4 : 5.5) * dt));
+                const magnitude = Math.abs(playerSpeed), authority = steeringYawRateForSpeed(magnitude);
+                const visualTarget = steer * Math.sign(playerSpeed) * authority * (drifting ? .65 : .28);
+                carVisualAngle += (visualTarget - carVisualAngle) * (1 - Math.exp(-dt / steeringResponseForSpeed(magnitude, drifting, controls.brake)));
+                lane = Math.max(-8, Math.min(8, lane + steer * Math.sign(playerSpeed) * authority * (drifting ? 16 : 10.5) * dt));
                 playerProgress += playerSpeed * dt;
+                const visibleProgress = Math.max(0, playerProgress);
                 ai.forEach(a => { if (!a.finished) {
                     a.progress += a.speed * a.variation * dt;
                     if (a.progress >= trackLength * laps) {
@@ -245,12 +246,12 @@ export function installCanvasFallback() {
                         a.finished = true;
                     }
                 } });
-                $('speedNum').textContent = String(Math.round(playerSpeed * 3.6)).padStart(3, '0');
-                $('topSpeed').textContent = String(Math.round(playerSpeed * 3.6)).padStart(3, '0');
+                $('speedNum').textContent = String(Math.round(magnitude * 3.6)).padStart(3, '0');
+                $('topSpeed').textContent = String(Math.round(magnitude * 3.6)).padStart(3, '0');
                 $('lapTime').textContent = formatTime(elapsed);
-                $('lapCounter').textContent = `${Math.min(laps, Math.floor(playerProgress / trackLength) + 1)} / ${laps}`;
-                $('progressPct').textContent = Math.floor((playerProgress % (trackLength)) / trackLength * 100);
-                $('lapProgressFill').style.width = (playerProgress % trackLength) / trackLength * 100 + '%';
+                $('lapCounter').textContent = `${Math.min(laps, Math.floor(visibleProgress / trackLength) + 1)} / ${laps}`;
+                $('progressPct').textContent = Math.floor((visibleProgress % trackLength) / trackLength * 100);
+                $('lapProgressFill').style.width = (visibleProgress % trackLength) / trackLength * 100 + '%';
                 $('nitroFill').style.width = (nitro * 100) + '%';
                 $('nitroPercent').textContent = `N₂O ${Math.round(nitro * 100)}%`;
                 $('driveState').textContent = drifting ? 'DRIFTING' : boost > 0 ? 'NITRO BOOST' : 'NORMAL DRIVE';
