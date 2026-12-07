@@ -6,9 +6,7 @@ import type { VehicleInput } from '../types/VehicleTypes.js';
  * Longitudinal and steering axes are never combined or vector-normalized.
  */
 export function resolveVehicleInput(input: Readonly<InputState>): VehicleInput {
-  const forwardAndBrake = input.accelerate && input.brake;
-  const throttle = input.accelerate && !forwardAndBrake;
-  const brake = input.brake && !forwardAndBrake;
+  const hardBrake = input.accelerate && input.brake;
   const steering: -1 | 0 | 1 = input.left === input.right
     ? 0
     : input.left
@@ -16,8 +14,9 @@ export function resolveVehicleInput(input: Readonly<InputState>): VehicleInput {
       : 1;
 
   return {
-    throttle,
-    brake,
+    throttle: input.accelerate && !input.brake,
+    brake: input.brake,
+    hardBrake,
     steering,
     drift: input.drift,
     nitro: input.nitro,

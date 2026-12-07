@@ -223,6 +223,26 @@ check('2.2.4 steering curve: 0 at standstill, sharpest at low speed, smooth and 
   assert.ok(drift.steeringResponseForSpeed(5, false) < drift.steeringResponseForSpeed(90, false), 'response is quicker at low speed');
   let prev = r(0); for (let v = .25; v <= 130; v += .25) { const now = r(v); assert.ok(Math.abs(now - prev) < .08, `no jump at ${v}`); prev = now; }
 });
+const { stepLongitudinalSpeed, REVERSE_SPEED_LIMIT } = await gameModule('physics/VehiclePhysics.js');
+check('Braking uses separate service, hard brake, reverse and acceleration states', () => {
+  const coast = { throttle: false, brake: false, hardBrake: false };
+  const hard = { ...coast, brake: true, hardBrake: true };
+  const brake = { ...coast, brake: true };
+  const throttle = { ...coast, throttle: true };
+  const advance = (speed, input, dt) => stepLongitudinalSpeed(speed, input, 35, 54, 2.1, dt);
+  assert.ok(advance(55, hard, .2) < advance(55, brake, .2));
+  assert.equal(advance(1, hard, .2), 0);
+  assert.equal(advance(0, hard, .2), 0);
+  assert.equal(advance(-3, hard, .2), 0);
+  assert.equal(advance(1, brake, .2), 0);
+  assert.ok(advance(0, brake, .2) < 0);
+  assert.equal(advance(-9, brake, 1), -REVERSE_SPEED_LIMIT);
+  assert.equal(advance(-1, throttle, .2), 0);
+  assert.ok(advance(0, throttle, .2) > 0);
+  const after = (frames, input) => Array.from({ length: frames }).reduce(speed => advance(speed, input, 1 / frames), 95);
+  for (const input of [hard, brake, throttle]) assert.ok(Math.abs(after(30, input) - after(144, input)) < 1e-9);
+  assert.ok(drift.steeringResponseForSpeed(34, false, true) < drift.steeringResponseForSpeed(34, false));
+});
 check('2.2.4 drift angle grows with speed, shrinks with speed, and is independent of the steering curve', () => {
   const a = v => drift.driftAngleLimitForSpeed(v);
   for (let v = 0; v < 110; v += 1) assert.ok(a(v + 1) >= a(v) - 1e-9, `monotonic at ${v}`);

@@ -2,6 +2,9 @@
 import { t as tr, getLanguage, setLanguage, onLanguageChange } from '../i18n/index.js';
 import { GAME_INFO } from '../core/GameConfig.js';
 import { InputManager } from '../input/InputManager.js';
+import { resolveVehicleInput } from '../vehicles/VehicleController.js';
+import { stepLongitudinalSpeed } from '../physics/VehiclePhysics.js';
+import { steeringYawRateForSpeed, steeringResponseForSpeed } from '../physics/DriftSystem.js';
 
 export function installCanvasFallback(): void {
 /* GRANDPRIX 26 boot guard + playable Canvas compatibility mode.
@@ -62,7 +65,24 @@ export function installCanvasFallback(): void {
   }
   function resize(){const box=$('game').getBoundingClientRect();w=Math.max(320,box.width);h=Math.max(240,box.height);dpr=Math.min(window.devicePixelRatio||1,1.6)*(window.__UR_RENDER_SCALE__||1);canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);canvas.style.width=w+'px';canvas.style.height=h+'px';ctx.setTransform(dpr,0,0,dpr,0,0);drawGaragePreview();}
   function frame(now){if(!activated)return;const dt=Math.min(.04,Math.max(0,(now-last)/1000||0));last=now;if(gameState==='countdown'){countdown-=dt;$('countdown').textContent=countdown>1?'3':countdown>.45?'2':'1';if(countdown<=0){gameState='racing';hide('countdown');elapsed=0;showToast('GO!');}}
-    if(gameState==='racing'){elapsed+=dt;const left=keys.left?-1:0,right=keys.right?1:0;steer=right+left;drifting=!!(keys.drift&&steer!==0&&playerSpeed>18);if(keys.accelerate)playerSpeed=Math.min(100,playerSpeed+42.2*dt);else playerSpeed=Math.max(0,playerSpeed-5.2*dt);if(keys.brake)playerSpeed=Math.max(0,playerSpeed-58*dt);if(drifting)playerSpeed=Math.max(playerSpeed,playerSpeed*.95);const visualTarget=steer*(drifting?.48:.16);carVisualAngle+=(visualTarget-carVisualAngle)*(1-Math.exp(-dt/(drifting?.12:.20)));if(keys.nitro&&nitro>.01){nitro=Math.max(0,nitro-.24*dt);boost=Math.min(1.2,boost+dt);playerSpeed=Math.min(115,playerSpeed+29.2*dt);}else{boost=Math.max(0,boost-dt*1.4);if(drifting)nitro=Math.min(1,nitro+.075*dt);}lane=Math.max(-8,Math.min(8,lane+steer*(drifting?8.4:5.5)*dt));playerProgress+=playerSpeed*dt;ai.forEach(a=>{if(!a.finished){a.progress+=a.speed*a.variation*dt;if(a.progress>=trackLength*laps){a.progress=trackLength*laps;a.finished=true;}}});$('speedNum').textContent=String(Math.round(playerSpeed*3.6)).padStart(3,'0');$('topSpeed').textContent=String(Math.round(playerSpeed*3.6)).padStart(3,'0');$('lapTime').textContent=formatTime(elapsed);$('lapCounter').textContent=`${Math.min(laps,Math.floor(playerProgress/trackLength)+1)} / ${laps}`;$('progressPct').textContent=Math.floor((playerProgress%(trackLength))/trackLength*100);$('lapProgressFill').style.width=(playerProgress%trackLength)/trackLength*100+'%';$('nitroFill').style.width=(nitro*100)+'%';$('nitroPercent').textContent=`N₂O ${Math.round(nitro*100)}%`;$('driveState').textContent=drifting?'DRIFTING':boost>0?'NITRO BOOST':'NORMAL DRIVE';$('driftBadge').classList.toggle('active',drifting);const position=1+ai.filter(a=>a.progress>playerProgress).length;$('positionText').textContent=String(position).padStart(2,'0');drawMap();if(playerProgress>=trackLength*laps)finishRace();}
+    if(gameState==='racing'){
+      elapsed+=dt;
+      const controls=resolveVehicleInput(keys);
+      steer=controls.steering;
+      drifting=controls.drift&&steer!==0&&playerSpeed>18;
+      playerSpeed=stepLongitudinalSpeed(playerSpeed,controls,42.2,58,5.2,dt);
+      if(controls.throttle&&playerSpeed>100)playerSpeed=100;
+      const usingNitro=controls.nitro&&!controls.brake&&playerSpeed>=0&&nitro>.01;
+      if(usingNitro){nitro=Math.max(0,nitro-.24*dt);boost=Math.min(1.2,boost+dt);playerSpeed=Math.min(115,playerSpeed+29.2*dt);}
+      else{boost=Math.max(0,boost-dt*1.4);if(drifting)nitro=Math.min(1,nitro+.075*dt);}
+      const magnitude=Math.abs(playerSpeed),authority=steeringYawRateForSpeed(magnitude);
+      const visualTarget=steer*Math.sign(playerSpeed)*authority*(drifting?.65:.28);
+      carVisualAngle+=(visualTarget-carVisualAngle)*(1-Math.exp(-dt/steeringResponseForSpeed(magnitude,drifting,controls.brake)));
+      lane=Math.max(-8,Math.min(8,lane+steer*Math.sign(playerSpeed)*authority*(drifting?16:10.5)*dt));
+      playerProgress+=playerSpeed*dt;
+      const visibleProgress=Math.max(0,playerProgress);
+      ai.forEach(a=>{if(!a.finished){a.progress+=a.speed*a.variation*dt;if(a.progress>=trackLength*laps){a.progress=trackLength*laps;a.finished=true;}}});
+      $('speedNum').textContent=String(Math.round(magnitude*3.6)).padStart(3,'0');$('topSpeed').textContent=String(Math.round(magnitude*3.6)).padStart(3,'0');$('lapTime').textContent=formatTime(elapsed);$('lapCounter').textContent=`${Math.min(laps,Math.floor(visibleProgress/trackLength)+1)} / ${laps}`;$('progressPct').textContent=Math.floor((visibleProgress%trackLength)/trackLength*100);$('lapProgressFill').style.width=(visibleProgress%trackLength)/trackLength*100+'%';$('nitroFill').style.width=(nitro*100)+'%';$('nitroPercent').textContent=`N₂O ${Math.round(nitro*100)}%`;$('driveState').textContent=drifting?'DRIFTING':boost>0?'NITRO BOOST':'NORMAL DRIVE';$('driftBadge').classList.toggle('active',drifting);const position=1+ai.filter(a=>a.progress>playerProgress).length;$('positionText').textContent=String(position).padStart(2,'0');drawMap();if(playerProgress>=trackLength*laps)finishRace();}
     if(toastUntil&&now>toastUntil){$('toast').classList.remove('show');toastUntil=0;}renderScene();raf=requestAnimationFrame(frame);}
   function activate(reason){if(activated)return;activated=true;window.__UR_FALLBACK_ACTIVE__=true;const fail=$('bootFailure');if(fail)fail.style.display='none';const view=$('view');if(view)view.style.display='none';canvas=document.createElement('canvas');canvas.id='compatCanvas';canvas.className='compat-canvas';$('game').insertBefore(canvas,view?view.nextSibling:null);ctx=canvas.getContext('2d');if(!ctx){const notice=document.createElement('div');notice.style.cssText='position:fixed;inset:0;background:#050914;color:white;display:grid;place-items:center;z-index:10000;padding:30px;text-align:center';notice.textContent=tr('fallback.canvasUnsupported');document.body.appendChild(notice);return;}resize();updateTrackLabels();renderGarage();renderTracks();screen('menuScreen');hide('hud');showToast(tr('fallback.activeToast'));
     $('garageBtn').addEventListener('click',openGarage);$('garageClose').addEventListener('click',closeGarage);$('garageConfirm').addEventListener('click',()=>{closeGarage();showToast(tr('fallback.carSelected',{name:cars[selectedCar][0]}))});

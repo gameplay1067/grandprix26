@@ -25,8 +25,8 @@ export function resolveRacerCollision(a, b, gap, lateral, halfLength, halfWidth,
     if (relativeNormal < 0) {
         const restitution = .14;
         impulse = -(1 + restitution) * relativeNormal / (1 / massA + 1 / massB);
-        a.speed = Math.max(0, a.speed - (impulse * sign) / massA);
-        b.speed = Math.max(0, b.speed + (impulse * sign) / massB);
+        a.speed = Math.max(a.minimumSpeed ?? 0, a.speed - (impulse * sign) / massA);
+        b.speed = Math.max(b.minimumSpeed ?? 0, b.speed + (impulse * sign) / massB);
     }
     const side = Math.abs(lateral) > .04 ? Math.sign(lateral) : (String(a.id || 'a').localeCompare(String(b.id || 'b')) <= 0 ? 1 : -1);
     const lateralOverlap = Math.max(0, halfWidth - Math.abs(lateral));

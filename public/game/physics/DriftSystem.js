@@ -18,11 +18,11 @@ export function cornerTractionState(currentSpeed, cornerSkill, grip = 1, driftin
 }
 /** Full-lock yaw rate (rad/s) at a given travel speed, before per-car handling scaling. */
 export const STEERING_YAW_RATE_CURVE = Object.freeze([
-    [0, 0], [3, .52], [8, .86], [14, .88], [24, .66], [38, .48], [55, .46], [75, .465], [100, .47], [130, .47],
+    [0, 0], [3, .55], [8, .91], [14, .96], [24, .83], [38, .63], [55, .48], [75, .39], [100, .375], [130, .375],
 ]);
 /** Yaw-rate response time constant (s): very short at low speed, smoother at high speed. */
 export const STEERING_RESPONSE_CURVE = Object.freeze([
-    [0, .065], [14, .075], [38, .105], [70, .13], [100, .145],
+    [0, .065], [14, .075], [38, .10], [70, .14], [100, .17],
 ]);
 /** Maximum chassis drift angle (rad) relative to the travel heading. Grows with speed. */
 export const DRIFT_ANGLE_CURVE = Object.freeze([
@@ -50,7 +50,9 @@ export function sampleSpeedCurve(curve, speed) {
     return curve[curve.length - 1][1];
 }
 export function steeringYawRateForSpeed(speed) { return sampleSpeedCurve(STEERING_YAW_RATE_CURVE, speed); }
-export function steeringResponseForSpeed(speed, drifting) { return sampleSpeedCurve(STEERING_RESPONSE_CURVE, speed) * (drifting ? 1.45 : 1); }
+export function steeringResponseForSpeed(speed, drifting, braking = false) {
+    return sampleSpeedCurve(STEERING_RESPONSE_CURVE, speed) * (drifting ? 1.45 : braking ? .82 : 1);
+}
 export function driftAngleLimitForSpeed(speed) { return sampleSpeedCurve(DRIFT_ANGLE_CURVE, speed); }
 export function driftSlipScaleForSpeed(speed) { return sampleSpeedCurve(DRIFT_SLIP_CURVE, speed); }
 /**

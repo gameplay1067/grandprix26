@@ -88,7 +88,7 @@ function expectControls(expected, label) {
   const actual = resolveVehicleInput(input.state);
   assert.deepEqual(actual, expected, label);
 }
-const neutral = { throttle: false, brake: false, steering: 0, drift: false, nitro: false };
+const neutral = { throttle: false, brake: false, hardBrake: false, steering: 0, drift: false, nitro: false };
 const tests = [];
 function test(name, fn) {
   fn();
@@ -106,7 +106,8 @@ const basicCases = [
   { name: 'S+A keeps braking and left steering independent', keys: [['s', 'KeyS'], ['a', 'KeyA']], expected: { ...neutral, brake: true, steering: -1 } },
   { name: 'S+D keeps braking and right steering independent', keys: [['s', 'KeyS'], ['d', 'KeyD']], expected: { ...neutral, brake: true, steering: 1 } },
   { name: 'W+A+D keeps throttle and neutralizes opposed steering', keys: [['w', 'KeyW'], ['a', 'KeyA'], ['d', 'KeyD']], expected: { ...neutral, throttle: true } },
-  { name: 'W+S neutralizes opposed longitudinal inputs', keys: [['w', 'KeyW'], ['s', 'KeyS']], expected: neutral },
+  { name: 'W+S prioritizes hard braking', keys: [['w', 'KeyW'], ['s', 'KeyS']], expected: { ...neutral, brake: true, hardBrake: true } },
+  { name: 'W+Down+D hard brakes while steering right', keys: [['w', 'KeyW'], ['ArrowDown', 'ArrowDown'], ['d', 'KeyD']], expected: { ...neutral, brake: true, hardBrake: true, steering: 1 } },
   { name: 'A+D neutralizes opposed steering inputs', keys: [['a', 'KeyA'], ['d', 'KeyD']], expected: neutral },
 ];
 
@@ -246,7 +247,7 @@ test('both configurable slots and cleared slots survive storage round trips', ()
 
 test('drift and nitro remain independent from steering and throttle axes', () => {
   reset(); keyDown('w', 'KeyW'); keyDown('d', 'KeyD'); keyDown(' ', 'Space'); keyDown('Shift', 'ShiftLeft');
-  expectControls({ throttle: true, brake: false, steering: 1, drift: true, nitro: true }, 'W+D+drift+nitro');
+  expectControls({ throttle: true, brake: false, hardBrake: false, steering: 1, drift: true, nitro: true }, 'W+D+drift+nitro');
   reset();
 });
 
