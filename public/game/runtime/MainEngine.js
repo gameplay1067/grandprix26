@@ -13,7 +13,7 @@ import { TRACKS, TRACK_THEMES } from '../tracks/TrackData.js';
 import { buildRallyKit, rallyArchetypeFor, mergeStaticChildren } from '../vehicles/RallyKit.js';
 import { CAR_DATA, BASE_PERFORMANCE, CAR_PROFILES, playerSpecial, performanceFor, vehicleEnvelope, bodyWidthFor, WHEELBASE_FRONT, WHEELBASE_REAR, CABIN_LENGTH_SCALE } from '../vehicles/CarData.js';
 import { getAIDifficultyConfig } from '../ai/AIDifficulty.js';
-import { wrapAngle, playerBodyYaw, cornerTractionState, steeringYawRateForSpeed, steeringResponseForSpeed, speedDriftBodyAngleTarget, driftSlipScaleForSpeed, driftAngleLimitForSpeed, approachAngle } from '../physics/DriftSystem.js';
+import { wrapAngle, playerBodyYaw, cornerTractionState, steeringYawRateForSpeed, steeringResponseForSpeed, speedDriftBodyAngleTarget, driftYawRateForSpeed, driftMotionFactor, driftSlipScaleForSpeed, driftAngleLimitForSpeed, approachAngle } from '../physics/DriftSystem.js';
 import { installSecretCoinProducer } from '../systems/SecretCoinProducer.js';
 import { GP_AUTO_FINALIZE_S, TRACK_NOTICE_AHEAD_S, TRACK_NOTICE_CHANGED_S, PARC_BRAKE_MAX, PARC_ACCEL, trackNoticePhase, skipButtonVisible, classifyGrandPrix, snapshotGrandPrixResults, parcSlot, parcLayout, parcTargetSpeed, followSpeedLimit, approachSpeed } from '../systems/RaceFlow.js';
 import { buildCheckpointGate, buildFinishArch, buildDistanceBoard, buildParcFerme } from '../rendering/RaceGates.js';
@@ -1565,6 +1565,8 @@ export async function startMainEngine() {
         if (skip.hidden === show)
             skip.hidden = !show;
         const hasNextAction = podium?.phase === 'aftermath' || (gameState === 'podium' && !podium);
+        if (hasNextAction && document.body.dataset.podium === 'ceremony')
+            document.body.dataset.podium = 'results';
         if (actions.hidden === hasNextAction) {
             actions.hidden = !hasNextAction;
             replay.disabled = home.disabled = !hasNextAction;
@@ -2733,7 +2735,7 @@ export async function startMainEngine() {
     const STEER_RISE_RATE = 6.5, STEER_RETURN_RATE = 9, STEER_FULL_AUTHORITY_SPEED = 9, WALL_SCRUB_DECEL = 40;
     // 2.2.1 STEERING_STRENGTH (1.05) is now folded into STEERING_YAW_RATE_CURVE (DriftSystem.ts).
     // 2.2.4 drift tuning (see DriftSystem.ts speed curves for steering/drift-angle bands).
-    const DRIFT_YAW_BONUS_LOW = 1.18, DRIFT_YAW_BONUS_HIGH = 1.45, DRIFT_ANGLE_MAX_RATE = 1.35, DRIFT_ANGLE_RECOVER_RATE = 1.1;
+    const DRIFT_ANGLE_MAX_RATE = 1.35, DRIFT_ANGLE_RECOVER_RATE = 1.1;
     function smoothstep01(x) { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); }
     // 2.2.1 camera tuning. The chase camera absorbs this share of every collision-induced heading/lateral jump
     // (2.2.0: 0 → camera followed 100% instantly), then eases back. Physics is not changed.
@@ -3281,7 +3283,6 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         if (podium?.skip()) {
             podiumAudio?.stop();
             updatePodiumControls();
-            $('podiumControls').focus({ preventScroll: true });
         }
     });
     $('podiumReplay').addEventListener('click', () => {
@@ -3406,13 +3407,8 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         // A clean, sustained drift gains 15–20% more charge than v1.6.0;
         // input and minimum speed gates still prevent passive/idle charging.
         const driftQuality = steerStrength * (.90 + .10 * speedQuality);
-        const wantsDrift = !reversing && controls.drift && Math.abs(steer) > .12 && speed > 16 && driftQuality > .025;
-        drifting = wantsDrift;
-        if (drifting && !wasDriftingAudio)
-            playSfx('driftOn');
-        if (!drifting && wasDriftingAudio)
-            playSfx('driftOff');
-        wasDriftingAudio = drifting;
+        const wantsDrift = controls.drift && steerStrength > 0;
+        drifting = wantsDrift && !reversing && speed > 0;
         const ability = playerSpecial(selectedCar);
         playerAbilityName = '';
         const playerBaseSpeed = perf.maxSpeed * 1.06;
@@ -3517,6 +3513,13 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         }
         speed = Math.min(speed, maxSpeed);
         speed = Math.max(0, speed);
+        drifting = wantsDrift && !reversing && speed > 0;
+        const audibleDrift = drifting && speed >= 5;
+        if (audibleDrift && !wasDriftingAudio)
+            playSfx('driftOn');
+        if (!audibleDrift && wasDriftingAudio)
+            playSfx('driftOff');
+        wasDriftingAudio = audibleDrift;
         // Kinematic spline movement: all racers share the same road corridor and body-envelope rules.
         const frameBefore = trackFrameAt(distanceAlong);
         const roadYaw = Math.atan2(-frameBefore.tangent.x, -frameBefore.tangent.z);
@@ -3527,35 +3530,28 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
         const steerReversing = steer !== 0 && steerInput !== 0 && Math.sign(steer) !== Math.sign(steerInput);
         steerInput = approachValue(steerInput, steer, (steer === 0 || steerReversing ? STEER_RETURN_RATE : STEER_RISE_RATE) * dt);
         const handlingRatio = perf.handling * abilityHandling / BASE_PERFORMANCE.handling;
-        // No yaw authority at standstill: the car can no longer spin in place.
-        // 2.2.4: speed-based steering. The yaw-rate curve is 0 at standstill (no spin in place), peaks at
-        // very low/low speed (tight radius, sharp response) and flattens out at high speed (stable, smooth).
-        // Drift adds yaw authority mainly at speed; at low speed the bonus is small so the car cannot spin round.
-        const driftYawBonus = drifting ? lerp(DRIFT_YAW_BONUS_LOW, DRIFT_YAW_BONUS_HIGH, smoothstep01((speed - 10) / 30)) : 1;
-        const steeringAuthority = steeringYawRateForSpeed(speed) * handlingRatio * driftYawBonus;
+        // Use the post-braking speed every physics step, even while the keys stay held.
+        const steeringAuthority = (drifting ? driftYawRateForSpeed(speed) : steeringYawRateForSpeed(speed)) * handlingRatio;
         // Releasing A/D stops the rotation; the heading stays where the player left it.
         const direction = reversing ? -1 : 1;
         const targetYawRate = -steerInput * steeringAuthority * direction;
+        const recoveringDrift = !drifting && Math.abs(driftAngle) > .01;
+        const yawLimit = recoveringDrift ? Math.max(steeringAuthority, driftYawRateForSpeed(speed) * handlingRatio) : steeringAuthority;
         const yawResponse = 1 - Math.exp(-dt / steeringResponseForSpeed(speed, drifting, brake));
-        // Discard residual yaw at a stop, and let the response follow the changing speed while braking.
-        vehicleYawRate = speed === 0 ? 0 : clamp(lerp(vehicleYawRate, targetYawRate, yawResponse), -steeringAuthority, steeringAuthority);
+        // Keep the drift-to-grip transition smooth, while discarding residual yaw at a stop.
+        vehicleYawRate = speed === 0 ? 0 : clamp(lerp(vehicleYawRate, targetYawRate, yawResponse), -yawLimit, yawLimit);
         vehicleYaw = wrapAngle(vehicleYaw + vehicleYawRate * dt);
         let headingOffset = wrapAngle(vehicleYaw - roadYaw);
-        // The previous player model calculated driftAngle but never applied it to
-        // car.rotation.y; only the lateral travel vector changed. That made the car
-        // slide without the chassis visibly turning. Give the body a clear 19–25°
-        // steering-dependent yaw, with a quick but smoothed entry and softer return.
-        // 2.2.4: the drift body angle follows the actual travel speed (small at low speed, largest near top
-        // speed) and the ramped steer input, so it grows/shrinks continuously. Smoothing is exponential and the
-        // per-second change is capped, which keeps it frame-rate independent and prevents snap rotation.
+        // The chassis and the travel heading both respond to drift, with independent smoothing.
         const driftBodyTarget = speedDriftBodyAngleTarget(steerInput, drifting, speed, perf.driftHandling / BASE_PERFORMANCE.driftHandling, driftQuality);
         const driftBodyResponse = 1 - Math.exp(-dt / (drifting ? .16 : .30));
-        driftAngle = approachAngle(driftAngle, lerp(driftAngle, driftBodyTarget, driftBodyResponse), drifting ? DRIFT_ANGLE_MAX_RATE : DRIFT_ANGLE_RECOVER_RATE, dt);
+        const driftAngleCap = .68 * driftMotionFactor(speed);
+        driftAngle = clamp(approachAngle(driftAngle, lerp(driftAngle, driftBodyTarget, driftBodyResponse), drifting ? DRIFT_ANGLE_MAX_RATE : DRIFT_ANGLE_RECOVER_RATE, dt), -driftAngleCap, driftAngleCap);
         let bodyYaw = playerBodyYaw(vehicleYaw, driftAngle);
         // Drift slip is smoothed too, so pressing Space no longer jerks the travel direction sideways.
-        const driftSlipTarget = drifting ? -steerInput * .22 * driftSlipScaleForSpeed(speed) * (perf.driftHandling / BASE_PERFORMANCE.driftHandling) * (.83 + driftQuality * .17) : 0;
+        const driftSlipTarget = drifting ? -steerInput * .22 * driftMotionFactor(speed) * driftSlipScaleForSpeed(speed) * (perf.driftHandling / BASE_PERFORMANCE.driftHandling) * (.83 + driftQuality * .17) : 0;
         // Slower slip release keeps drift inertia: travel direction rejoins the body gradually, never snaps.
-        playerDriftSlip = lerp(playerDriftSlip, driftSlipTarget, 1 - Math.exp(-dt / (drifting ? .18 : .32)));
+        playerDriftSlip = speed === 0 ? 0 : lerp(playerDriftSlip, driftSlipTarget, 1 - Math.exp(-dt / (drifting ? .18 : .32)));
         const driftSlip = playerDriftSlip;
         const travelError = wrapAngle(headingOffset + driftSlip);
         const forwardSpeed = direction * speed * Math.cos(travelError);
@@ -3590,11 +3586,14 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
             }
         }
         if (drifting) {
-            driftTime += dt;
-            driftQualityTime += driftQuality * dt;
-            driftQualityElapsed += dt;
-            nitro = chargeDriftNitro(nitro, perf.driftChargeRate, driftQuality, abilityDriftCharge, dt);
-            speed = Math.max(0, speed - perf.driftSpeedLoss * (ability === 'drift-viper' ? .92 : 1) * dt);
+            // Low-speed steering is available without opening a new way to farm drift boost.
+            if (speed > 16) {
+                driftTime += dt;
+                driftQualityTime += driftQuality * dt;
+                driftQualityElapsed += dt;
+                nitro = chargeDriftNitro(nitro, perf.driftChargeRate, driftQuality, abilityDriftCharge, dt);
+            }
+            speed = Math.max(0, speed - perf.driftSpeedLoss * driftMotionFactor(speed) * (ability === 'drift-viper' ? .92 : 1) * dt);
             skidAccumulator += dt;
             smokeSpawn += dt;
             if (smokeSpawn > .12) {
@@ -4108,7 +4107,7 @@ ${t('reward.taTotal', { paid: taReward.paid, coins: fmtCoins(economy.coins) })}`
     car.position.y = initial.p.y + .16;
     camera.position.set(initial.p.x - initial.tangent.x * 18, initial.p.y + 8, initial.p.z - initial.tangent.z * 18);
     camera.lookAt(initial.p.x, initial.p.y + 1.5, initial.p.z);
-    const startupChecks = { version: GAME_INFO.version, i18nReady: typeof t === 'function' && t('menu.ta.title') !== 'menu.ta.title', vehiclePreviewReady: typeof VehiclePreview === 'function', mainMenuCards: document.querySelectorAll('#menuScreen [data-main-menu]').length === 4, vehicleInputController: typeof resolveVehicleInput === 'function', inputManagerReady: inputManager.pressedKeyCount === 0 && Object.values(inputManager.state).every(value => value === false), driftBodyYaw: typeof speedDriftBodyAngleTarget === 'function' && Math.abs(speedDriftBodyAngleTarget(1, true, 90, 1, 1)) >= .45 && speedDriftBodyAngleTarget(-1, true, 90, 1, 1) >= .45 && Math.abs(speedDriftBodyAngleTarget(1, true, 20, 1, 1)) < Math.abs(speedDriftBodyAngleTarget(1, true, 90, 1, 1)), ghostMode: typeof setAIVehicleMode === 'function' && typeof setAIGhostVisuals === 'function' && !!$('aiVehicleModeSelect'), rankRewards: GP_POSITION_REWARDS.length === 10 && GP_POSITION_REWARDS[0] === 180 && GP_POSITION_REWARDS[9] === 100, impactScaledGuardrail: true, actualSpeedHud: typeof updateSpeedDisplay === 'function' && typeof speedKmhText === 'function', tracks: TRACKS.length === 20, cars: CAR_DATA.length === 20, originalFreeCarsPreserved: FREE_VEHICLE_IDS.length === 10 && FREE_VEHICLE_IDS.every(id => CAR_DATA.some(c => c.id === id) && !CAR_DATA.find(c => c.id === id).price), aiOpponents: aiCars.length === AI_OPPONENT_COUNT && AI_OPPONENT_COUNT === 25, gridSize: GRID_SIZE === aiCars.length + 1 && GRID_SIZE === 26, uniqueAiIds: new Set(aiCars.map(r => r.id)).size === aiCars.length, uniqueGridSlots: gridSlotsAreUnique(), aiVariationsFinite: aiCars.every(r => Number.isFinite(r.variation) && r.variation >= .975 && r.variation <= 1.023), allThemes: TRACKS.every(t => !!TRACK_THEMES[t.theme]), carProfiles: CAR_DATA.every(c => !!CAR_PROFILES[c.id]), distinctAiModels: new Set(aiCars.map(r => r.modelSignature)).size === aiCars.length, playerPerformance: BASE_PERFORMANCE.maxSpeed === 100 && BASE_PERFORMANCE.acceleration === 33.5, driftCharge: BASE_PERFORMANCE.driftChargeRate === .173, economyMigration: economy.schema === 3 && economy.ownedVehicleIds.length >= 10 && CAR_DATA.some(c => c.id === economy.equippedVehicleId), newVehiclePricing: CAR_DATA.slice(10).length === 10 && CAR_DATA.slice(10).every(c => c.price > 0 && c.price <= 2000 && !!c.specialAbility), allVehiclesPricedUniquely: new Set(CAR_DATA.slice(10).map(c => c.price)).size === 10, economyRewardProtection: typeof purchaseVehicle === 'function' && typeof gpRunReward === 'function' && typeof timeAttackReward === 'function' && !('dailyRewardedRuns' in economy) && GP_ROUND_REWARDS.length === 10, physics: typeof cornerTractionState === 'function' && typeof resolveRacerCollision === 'function' && typeof sweptPlanarContact === 'function' && typeof resolveRoadEdgeContact === 'function' && PHYSICS_FIXED_DT === 1 / 120, grandPrixClassification: typeof recordGrandPrixClassification === 'function' && typeof getCareerClassification === 'function', trackLength: trackLength >= 5200 && trackLength <= 5600 };
+    const startupChecks = { version: GAME_INFO.version, i18nReady: typeof t === 'function' && t('menu.ta.title') !== 'menu.ta.title', vehiclePreviewReady: typeof VehiclePreview === 'function', mainMenuCards: document.querySelectorAll('#menuScreen [data-main-menu]').length === 4, vehicleInputController: typeof resolveVehicleInput === 'function', inputManagerReady: inputManager.pressedKeyCount === 0 && Object.values(inputManager.state).every(value => value === false), driftBodyYaw: typeof speedDriftBodyAngleTarget === 'function' && driftYawRateForSpeed(0) === 0 && driftYawRateForSpeed(20) > driftYawRateForSpeed(90) && speedDriftBodyAngleTarget(1, true, 20, 1, 1) < speedDriftBodyAngleTarget(1, true, 90, 1, 1), ghostMode: typeof setAIVehicleMode === 'function' && typeof setAIGhostVisuals === 'function' && !!$('aiVehicleModeSelect'), rankRewards: GP_POSITION_REWARDS.length === 10 && GP_POSITION_REWARDS[0] === 180 && GP_POSITION_REWARDS[9] === 100, impactScaledGuardrail: true, actualSpeedHud: typeof updateSpeedDisplay === 'function' && typeof speedKmhText === 'function', tracks: TRACKS.length === 20, cars: CAR_DATA.length === 20, originalFreeCarsPreserved: FREE_VEHICLE_IDS.length === 10 && FREE_VEHICLE_IDS.every(id => CAR_DATA.some(c => c.id === id) && !CAR_DATA.find(c => c.id === id).price), aiOpponents: aiCars.length === AI_OPPONENT_COUNT && AI_OPPONENT_COUNT === 25, gridSize: GRID_SIZE === aiCars.length + 1 && GRID_SIZE === 26, uniqueAiIds: new Set(aiCars.map(r => r.id)).size === aiCars.length, uniqueGridSlots: gridSlotsAreUnique(), aiVariationsFinite: aiCars.every(r => Number.isFinite(r.variation) && r.variation >= .975 && r.variation <= 1.023), allThemes: TRACKS.every(t => !!TRACK_THEMES[t.theme]), carProfiles: CAR_DATA.every(c => !!CAR_PROFILES[c.id]), distinctAiModels: new Set(aiCars.map(r => r.modelSignature)).size === aiCars.length, playerPerformance: BASE_PERFORMANCE.maxSpeed === 100 && BASE_PERFORMANCE.acceleration === 33.5, driftCharge: BASE_PERFORMANCE.driftChargeRate === .173, economyMigration: economy.schema === 3 && economy.ownedVehicleIds.length >= 10 && CAR_DATA.some(c => c.id === economy.equippedVehicleId), newVehiclePricing: CAR_DATA.slice(10).length === 10 && CAR_DATA.slice(10).every(c => c.price > 0 && c.price <= 2000 && !!c.specialAbility), allVehiclesPricedUniquely: new Set(CAR_DATA.slice(10).map(c => c.price)).size === 10, economyRewardProtection: typeof purchaseVehicle === 'function' && typeof gpRunReward === 'function' && typeof timeAttackReward === 'function' && !('dailyRewardedRuns' in economy) && GP_ROUND_REWARDS.length === 10, physics: typeof cornerTractionState === 'function' && typeof resolveRacerCollision === 'function' && typeof sweptPlanarContact === 'function' && typeof resolveRoadEdgeContact === 'function' && PHYSICS_FIXED_DT === 1 / 120, grandPrixClassification: typeof recordGrandPrixClassification === 'function' && typeof getCareerClassification === 'function', trackLength: trackLength >= 5200 && trackLength <= 5600 };
     window.ULTIMATE_RACING_DIAGNOSTICS = Object.freeze({ version: GAME_INFO.version, gameName: GAME_INFO.name, gridSize: GRID_SIZE, get grid() { return gridSnapshot(); }, get standings() { return getStandings().map((r, i) => ({ position: i + 1, id: r.id, progress: Math.round(r.progress * 10) / 10, speed: Math.round(r.speed * 10) / 10, finished: r.finished })); }, get aiDifficulty() { return difficulty; }, get contacts() { return { ...raceContactStats }; }, get gameState() { return gameState; }, get language() { return getLanguage(); }, get activeScreen() { return activeScreen; }, get preview() { return vehiclePreview ? vehiclePreview.stats() : null; }, startupChecks: Object.freeze(startupChecks), get status() { return Object.values(startupChecks).every(Boolean) ? 'PASS' : 'CHECK'; }, get currentTrack() { return selectedTrack.name; }, get trackLength() { return Math.round(trackLength); }, get carCount() { return CAR_DATA.length; }, get aiCount() { return aiCars.length; }, get physicsHz() { return 1 / PHYSICS_FIXED_DT; }, get road() { return { width: builtRoadWidth, mode: roadWidthMode, gameMode, timeAttackWidth: roadWidthForMode('timeattack'), grandPrixWidth: roadWidthForMode('grandprix'), playerLaneLimit: Math.round(roadLaneLimit(selectedCar) * 1000) / 1000, aiLaneMax: aiCars.length ? Math.round(Math.max(...aiCars.map(r => Math.abs(r.laneOffset))) * 1000) / 1000 : 0 }; }, get handling() { return { speed: Math.round(speed * 100) / 100, reversing, yawRate: Math.round(vehicleYawRate * 10000) / 10000, driftAngle: Math.round(driftAngle * 10000) / 10000, drifting, steerInput: Math.round(steerInput * 1000) / 1000, laneOffset: Math.round(laneOffset * 1000) / 1000 }; }, get coins() { return economy.coins; }, get renderer() { return renderer.info.render ? { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles } : null; }, get raceFlow() { return raceFlowDiagnostics(); }, get podium() { return podium ? { ...podium.diagnostics(), resolutionScale: podiumResolution.scale } : null; } });
     // 2.2.5 QA-only hooks (test automation). Installed only when the page URL has ?qa=1; never in normal play.
     if (new URLSearchParams(location.search).get('qa') === '1') {

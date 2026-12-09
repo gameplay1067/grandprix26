@@ -1,4 +1,4 @@
-import { clamp } from '../utils/math.js';
+import { clamp, smoothStep01 } from '../utils/math.js';
 export const wrapAngle = value => Math.atan2(Math.sin(value), Math.cos(value));
 export function driftBodyAngleTarget(steer, active, driftHandlingRatio, quality) {
     if (!active || Math.abs(steer) < .01)
@@ -24,7 +24,7 @@ export const STEERING_YAW_RATE_CURVE = Object.freeze([
 export const STEERING_RESPONSE_CURVE = Object.freeze([
     [0, .065], [14, .075], [38, .10], [70, .14], [100, .17],
 ]);
-/** Maximum chassis drift angle (rad) relative to the travel heading. Grows with speed. */
+/** Existing AI chassis angle limit (rad) relative to the travel heading. */
 export const DRIFT_ANGLE_CURVE = Object.freeze([
     [0, .06], [10, .10], [24, .22], [42, .36], [65, .46], [90, .53], [110, .56],
 ]);
@@ -56,17 +56,29 @@ export function steeringResponseForSpeed(speed, drifting, braking = false) {
 export function driftAngleLimitForSpeed(speed) { return sampleSpeedCurve(DRIFT_ANGLE_CURVE, speed); }
 export function driftSlipScaleForSpeed(speed) { return sampleSpeedCurve(DRIFT_SLIP_CURVE, speed); }
 /**
- * Speed-aware drift body angle. Unlike {@link driftBodyAngleTarget} (kept for compatibility) the
- * magnitude follows the actual travel speed, and steer is analog (ramped input), so the angle grows and
- * shrinks continuously instead of switching between fixed values.
+ * Let the drift saturate near 18 km/h. Fade authority smoothly below that
+ * speed, where a full yaw rate would let the car spin with barely any travel.
  */
+export function driftMotionFactor(speed) {
+    return smoothStep01(Number.isFinite(speed) ? speed / 5 : 0);
+}
+function driftResponsiveness(speed) {
+    return 1 / (1 + (speed / 38) ** 2);
+}
+/** Full-lock rotation of the player's actual travel heading in rad/s. */
+export function driftYawRateForSpeed(speed) {
+    if (!Number.isFinite(speed) || speed <= 0)
+        return 0;
+    return driftMotionFactor(speed) * (.55 + .93 * driftResponsiveness(speed));
+}
+/** Chassis yaw relative to travel, with the same continuous low-speed gain. */
 export function speedDriftBodyAngleTarget(steer, active, speed, driftHandlingRatio, quality) {
-    if (!active || Math.abs(steer) < .01)
+    if (!active || Math.abs(steer) < .01 || !Number.isFinite(speed) || speed <= 0)
         return 0;
     const handlingScale = clamp(driftHandlingRatio, .88, 1.12);
     const qualityScale = .94 + .06 * clamp(quality, 0, 1);
-    const limit = driftAngleLimitForSpeed(speed) * handlingScale * qualityScale;
-    return -clamp(steer, -1, 1) * clamp(limit, 0, .62);
+    const limit = driftMotionFactor(speed) * (.30 + .30 * driftResponsiveness(speed));
+    return -clamp(steer, -1, 1) * limit * handlingScale * qualityScale;
 }
 /** Cap the change of an angle per step so a drift never snaps around, independent of the frame rate. */
 export function approachAngle(current, target, maxRatePerSecond, dt) {

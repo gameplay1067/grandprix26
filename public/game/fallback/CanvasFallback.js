@@ -1,10 +1,11 @@
 // @ts-nocheck -- preserved legacy compatibility script; typed API boundaries are defined in adjacent modules.
 import { t as tr, getLanguage, setLanguage, onLanguageChange } from '../i18n/index.js';
-import { GAME_INFO } from '../core/GameConfig.js';
+import { GAME_CONFIG, GAME_INFO } from '../core/GameConfig.js';
+import { FixedTimestepLoop } from '../core/GameLoop.js';
 import { InputManager } from '../input/InputManager.js';
 import { resolveVehicleInput } from '../vehicles/VehicleController.js';
 import { stepLongitudinalSpeed } from '../physics/VehiclePhysics.js';
-import { steeringYawRateForSpeed, steeringResponseForSpeed } from '../physics/DriftSystem.js';
+import { steeringYawRateForSpeed, steeringResponseForSpeed, driftYawRateForSpeed } from '../physics/DriftSystem.js';
 export function installCanvasFallback() {
     /* GRANDPRIX 26 boot guard + playable Canvas compatibility mode.
        This is activated when file:// module loading, the CDN, or WebGL initialization is blocked. */
@@ -83,7 +84,7 @@ export function installCanvasFallback() {
         function closeRecords() { hide('recordsScreen'); }
         function openSettings() { screen('settingsScreen'); $('settingLanguage').value = getLanguage(); $('settingSound').checked = soundOn; $('settingMusic').checked = safeGet('ur_music_enabled', 'true') !== 'false'; $('settingEffects').checked = effectsOn; $('settingShake').checked = safeGet('ur_camera_shake', 'true') !== 'false'; $('settingVolume').value = safeGet('ur_volume', '0.75'); $('volumeValue').textContent = Math.round(Number($('settingVolume').value) * 100) + '%'; $('settingQuality').value = safeGet('ur_graphics_quality', 'normal'); window.__UR_SETTINGS__?.refresh(); }
         function closeSettings() { screen('menuScreen'); }
-        function startRace(nextMode) { input.clear(); mode = nextMode; laps = mode === 'timeattack' ? 1 : Math.max(2, Math.min(20, Number(document.getElementById('gpTrackCount')?.value || 3) || 3)); elapsed = 0; playerProgress = 0; playerSpeed = 0; lane = 0; nitro = .35; boost = 0; carVisualAngle = 0; ai = Array.from({ length: GAME_INFO.aiOpponents }, (_, i) => ({ name: `AI-${String(i + 1).padStart(2, '0')}`, progress: -(i % 6) * 9 - Math.floor(i / 6) * 18, speed: 65 + (i % 7) * 3.4, variation: .94 + (i % 9) * .016, lane: (i % 5 - 2) * 2.5, finished: false })); screen(null); hide('recordsScreen'); hide('finishScreen'); hide('pauseScreen'); show('hud', 'block'); show('soundBtn', 'block'); $('soundBtn').textContent = tr(soundOn ? 'hud.soundOn' : 'hud.soundOff'); gameState = 'countdown'; countdown = 3.8; $('countdown').style.display = 'flex'; $('countdown').textContent = '3'; $('raceStatusLabel').textContent = mode === 'grandprix' ? tr('hud.position') : tr('mode.ta'); $('positionSuffix').textContent = mode === 'grandprix' ? '/ 25' : '/ --'; $('hudCarName').textContent = cars[selectedCar][0].split(' ')[0]; $('bestTime').textContent = safeGet('ur_best_track_' + selectedTrack, '--:--.---'); showToast(tr(mode === 'grandprix' ? 'fallback.gpToast' : 'fallback.taToast')); }
+        function startRace(nextMode) { input.clear(); physicsLoop.reset(); mode = nextMode; laps = mode === 'timeattack' ? 1 : Math.max(2, Math.min(20, Number(document.getElementById('gpTrackCount')?.value || 3) || 3)); elapsed = 0; playerProgress = 0; playerSpeed = 0; lane = 0; nitro = .35; boost = 0; carVisualAngle = 0; ai = Array.from({ length: GAME_INFO.aiOpponents }, (_, i) => ({ name: `AI-${String(i + 1).padStart(2, '0')}`, progress: -(i % 6) * 9 - Math.floor(i / 6) * 18, speed: 65 + (i % 7) * 3.4, variation: .94 + (i % 9) * .016, lane: (i % 5 - 2) * 2.5, finished: false })); screen(null); hide('recordsScreen'); hide('finishScreen'); hide('pauseScreen'); show('hud', 'block'); show('soundBtn', 'block'); $('soundBtn').textContent = tr(soundOn ? 'hud.soundOn' : 'hud.soundOff'); gameState = 'countdown'; countdown = 3.8; $('countdown').style.display = 'flex'; $('countdown').textContent = '3'; $('raceStatusLabel').textContent = mode === 'grandprix' ? tr('hud.position') : tr('mode.ta'); $('positionSuffix').textContent = mode === 'grandprix' ? '/ 25' : '/ --'; $('hudCarName').textContent = cars[selectedCar][0].split(' ')[0]; $('bestTime').textContent = safeGet('ur_best_track_' + selectedTrack, '--:--.---'); showToast(tr(mode === 'grandprix' ? 'fallback.gpToast' : 'fallback.taToast')); }
         function pauseRace() { input.clear(); if (gameState === 'racing') {
             gameState = 'paused';
             show('pauseScreen');
@@ -199,10 +200,61 @@ export function installCanvasFallback() {
             }
         }
         function resize() { const box = $('game').getBoundingClientRect(); w = Math.max(320, box.width); h = Math.max(240, box.height); dpr = Math.min(window.devicePixelRatio || 1, 1.6) * (window.__UR_RENDER_SCALE__ || 1); canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); canvas.style.width = w + 'px'; canvas.style.height = h + 'px'; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); drawGaragePreview(); }
+        const physicsLoop = new FixedTimestepLoop(GAME_CONFIG.fixedDeltaSeconds, GAME_CONFIG.maxCatchUpSteps);
+        function stepRace(dt) {
+            elapsed += dt;
+            const controls = resolveVehicleInput(keys);
+            steer = controls.steering;
+            playerSpeed = stepLongitudinalSpeed(playerSpeed, controls, 42.2, 58, 5.2, dt);
+            if (controls.throttle && playerSpeed > 100)
+                playerSpeed = 100;
+            const usingNitro = controls.nitro && !controls.brake && playerSpeed >= 0 && nitro > .01;
+            if (usingNitro) {
+                nitro = Math.max(0, nitro - .24 * dt);
+                boost = Math.min(1.2, boost + dt);
+                playerSpeed = Math.min(115, playerSpeed + 29.2 * dt);
+            }
+            else {
+                boost = Math.max(0, boost - dt * 1.4);
+                if (controls.drift && steer !== 0 && playerSpeed > 18)
+                    nitro = Math.min(1, nitro + .075 * dt);
+            }
+            drifting = controls.drift && steer !== 0 && playerSpeed > 0;
+            const magnitude = Math.abs(playerSpeed), direction = Math.sign(playerSpeed);
+            const authority = drifting ? driftYawRateForSpeed(magnitude) : steeringYawRateForSpeed(magnitude);
+            const visualTarget = steer * direction * authority * (drifting ? .38 : .28);
+            carVisualAngle = magnitude === 0 ? 0 : carVisualAngle + (visualTarget - carVisualAngle) * (1 - Math.exp(-dt / steeringResponseForSpeed(magnitude, drifting, controls.brake)));
+            lane = Math.max(-8, Math.min(8, lane + steer * direction * authority * (drifting ? 12.5 : 10.5) * dt));
+            playerProgress += playerSpeed * dt;
+            for (const rival of ai) {
+                if (rival.finished)
+                    continue;
+                rival.progress = Math.min(trackLength * laps, rival.progress + rival.speed * rival.variation * dt);
+                rival.finished = rival.progress >= trackLength * laps;
+            }
+            if (playerProgress >= trackLength * laps)
+                finishRace();
+        }
+        function updateRaceHud() {
+            const speedText = String(Math.round(Math.abs(playerSpeed) * 3.6)).padStart(3, '0');
+            const visibleProgress = Math.max(0, playerProgress), progress = (visibleProgress % trackLength) / trackLength * 100;
+            $('speedNum').textContent = speedText;
+            $('topSpeed').textContent = speedText;
+            $('lapTime').textContent = formatTime(elapsed);
+            $('lapCounter').textContent = `${Math.min(laps, Math.floor(visibleProgress / trackLength) + 1)} / ${laps}`;
+            $('progressPct').textContent = Math.floor(progress);
+            $('lapProgressFill').style.width = progress + '%';
+            $('nitroFill').style.width = (nitro * 100) + '%';
+            $('nitroPercent').textContent = `N₂O ${Math.round(nitro * 100)}%`;
+            $('driveState').textContent = drifting ? 'DRIFTING' : boost > 0 ? 'NITRO BOOST' : 'NORMAL DRIVE';
+            $('driftBadge').classList.toggle('active', drifting);
+            $('positionText').textContent = String(1 + ai.filter(rival => rival.progress > playerProgress).length).padStart(2, '0');
+            drawMap();
+        }
         function frame(now) {
             if (!activated)
                 return;
-            const dt = Math.min(.04, Math.max(0, (now - last) / 1000 || 0));
+            const dt = Math.min(.10, Math.max(0, (now - last) / 1000 || 0));
             last = now;
             if (gameState === 'countdown') {
                 countdown -= dt;
@@ -215,53 +267,11 @@ export function installCanvasFallback() {
                 }
             }
             if (gameState === 'racing') {
-                elapsed += dt;
-                const controls = resolveVehicleInput(keys);
-                steer = controls.steering;
-                drifting = controls.drift && steer !== 0 && playerSpeed > 18;
-                playerSpeed = stepLongitudinalSpeed(playerSpeed, controls, 42.2, 58, 5.2, dt);
-                if (controls.throttle && playerSpeed > 100)
-                    playerSpeed = 100;
-                const usingNitro = controls.nitro && !controls.brake && playerSpeed >= 0 && nitro > .01;
-                if (usingNitro) {
-                    nitro = Math.max(0, nitro - .24 * dt);
-                    boost = Math.min(1.2, boost + dt);
-                    playerSpeed = Math.min(115, playerSpeed + 29.2 * dt);
-                }
-                else {
-                    boost = Math.max(0, boost - dt * 1.4);
-                    if (drifting)
-                        nitro = Math.min(1, nitro + .075 * dt);
-                }
-                const magnitude = Math.abs(playerSpeed), authority = steeringYawRateForSpeed(magnitude);
-                const visualTarget = steer * Math.sign(playerSpeed) * authority * (drifting ? .65 : .28);
-                carVisualAngle += (visualTarget - carVisualAngle) * (1 - Math.exp(-dt / steeringResponseForSpeed(magnitude, drifting, controls.brake)));
-                lane = Math.max(-8, Math.min(8, lane + steer * Math.sign(playerSpeed) * authority * (drifting ? 16 : 10.5) * dt));
-                playerProgress += playerSpeed * dt;
-                const visibleProgress = Math.max(0, playerProgress);
-                ai.forEach(a => { if (!a.finished) {
-                    a.progress += a.speed * a.variation * dt;
-                    if (a.progress >= trackLength * laps) {
-                        a.progress = trackLength * laps;
-                        a.finished = true;
-                    }
-                } });
-                $('speedNum').textContent = String(Math.round(magnitude * 3.6)).padStart(3, '0');
-                $('topSpeed').textContent = String(Math.round(magnitude * 3.6)).padStart(3, '0');
-                $('lapTime').textContent = formatTime(elapsed);
-                $('lapCounter').textContent = `${Math.min(laps, Math.floor(visibleProgress / trackLength) + 1)} / ${laps}`;
-                $('progressPct').textContent = Math.floor((visibleProgress % trackLength) / trackLength * 100);
-                $('lapProgressFill').style.width = (visibleProgress % trackLength) / trackLength * 100 + '%';
-                $('nitroFill').style.width = (nitro * 100) + '%';
-                $('nitroPercent').textContent = `N₂O ${Math.round(nitro * 100)}%`;
-                $('driveState').textContent = drifting ? 'DRIFTING' : boost > 0 ? 'NITRO BOOST' : 'NORMAL DRIVE';
-                $('driftBadge').classList.toggle('active', drifting);
-                const position = 1 + ai.filter(a => a.progress > playerProgress).length;
-                $('positionText').textContent = String(position).padStart(2, '0');
-                drawMap();
-                if (playerProgress >= trackLength * laps)
-                    finishRace();
+                physicsLoop.advance(dt, stepRace, () => gameState === 'racing');
+                updateRaceHud();
             }
+            else
+                physicsLoop.reset();
             if (toastUntil && now > toastUntil) {
                 $('toast').classList.remove('show');
                 toastUntil = 0;
