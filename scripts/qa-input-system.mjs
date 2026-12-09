@@ -107,6 +107,7 @@ const basicCases = [
   { name: 'S+D keeps braking and right steering independent', keys: [['s', 'KeyS'], ['d', 'KeyD']], expected: { ...neutral, brake: true, steering: 1 } },
   { name: 'W+A+D keeps throttle and neutralizes opposed steering', keys: [['w', 'KeyW'], ['a', 'KeyA'], ['d', 'KeyD']], expected: { ...neutral, throttle: true } },
   { name: 'W+S prioritizes hard braking', keys: [['w', 'KeyW'], ['s', 'KeyS']], expected: { ...neutral, brake: true, hardBrake: true } },
+  { name: 'W+Down+Space+D keeps drift and steering during hard braking', keys: [['w', 'KeyW'], ['ArrowDown', 'ArrowDown'], [' ', 'Space'], ['d', 'KeyD']], expected: { ...neutral, brake: true, hardBrake: true, drift: true, steering: 1 } },
   { name: 'W+Down+D hard brakes while steering right', keys: [['w', 'KeyW'], ['ArrowDown', 'ArrowDown'], ['d', 'KeyD']], expected: { ...neutral, brake: true, hardBrake: true, steering: 1 } },
   { name: 'A+D neutralizes opposed steering inputs', keys: [['a', 'KeyA'], ['d', 'KeyD']], expected: neutral },
 ];

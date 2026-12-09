@@ -243,15 +243,23 @@ check('Braking uses separate service, hard brake, reverse and acceleration state
   for (const input of [hard, brake, throttle]) assert.ok(Math.abs(after(30, input) - after(144, input)) < 1e-9);
   assert.ok(drift.steeringResponseForSpeed(34, false, true) < drift.steeringResponseForSpeed(34, false));
 });
-check('2.2.4 drift angle grows with speed, shrinks with speed, and is independent of the steering curve', () => {
-  const a = v => drift.driftAngleLimitForSpeed(v);
-  for (let v = 0; v < 110; v += 1) assert.ok(a(v + 1) >= a(v) - 1e-9, `monotonic at ${v}`);
-  assert.ok(a(20) < .22 && a(100) > .5, 'small at low speed, large near top speed');
-  assert.notEqual(drift.STEERING_YAW_RATE_CURVE, drift.DRIFT_ANGLE_CURVE);
-  assert.equal(drift.speedDriftBodyAngleTarget(1, false, 80, 1, 1), 0);
-  assert.ok(drift.speedDriftBodyAngleTarget(1, true, 90, 1, 1) < -0.45);
-  assert.ok(Math.abs(drift.speedDriftBodyAngleTarget(.5, true, 90, 1, 1)) < Math.abs(drift.speedDriftBodyAngleTarget(1, true, 90, 1, 1)), 'analog steer scales the angle');
-  assert.equal(drift.approachAngle(0, 1, 1.35, 1 / 120), 1.35 / 120, 'per-step change is rate limited');
+check('Player drift tightens at every 1 km/h of deceleration above the crawl-speed taper', () => {
+  const yaw = kmh => drift.driftYawRateForSpeed(kmh / 3.6);
+  const body = kmh => -drift.speedDriftBodyAngleTarget(1, true, kmh / 3.6, 1, 1);
+  for (let kmh = 20; kmh < 440; kmh++) {
+    assert.ok(yaw(kmh) > yaw(kmh + 1) && yaw(kmh) - yaw(kmh + 1) < .01);
+    assert.ok(body(kmh) > body(kmh + 1) && body(kmh) - body(kmh + 1) < .004);
+    assert.ok(kmh / yaw(kmh) < (kmh + 1) / yaw(kmh + 1));
+  }
+  assert.ok(yaw(20) - yaw(21) < yaw(75) - yaw(76), 'near the upper limit the gain levels off');
+  assert.ok(yaw(8) < yaw(20) && yaw(0) === 0 && body(0) === 0);
+  assert.ok(yaw(200) > drift.steeringYawRateForSpeed(200 / 3.6) * 1.45);
+  assert.equal(drift.speedDriftBodyAngleTarget(-1, true, 40, 1, 1), body(144));
+  assert.equal(drift.speedDriftBodyAngleTarget(.5, true, 40, 1, 1), -body(144) * .5);
+  assert.equal(drift.speedDriftBodyAngleTarget(1, false, 40, 1, 1), 0);
+  assert.equal(drift.speedDriftBodyAngleTarget(0, true, 40, 1, 1), 0);
+  assert.equal(drift.approachAngle(0, 1, 1.35, 1 / 120), 1.35 / 120);
+  assert.ok(drift.driftAngleLimitForSpeed(20) < .22 && drift.driftAngleLimitForSpeed(100) > .5, 'the existing AI drift profile is preserved');
 });
 check('2.2.4 road width: Time Attack unchanged, AI Grand Prix moderately wider, one shared track generator', () => {
   assert.equal(config.GAME_CONFIG.roadWidth, 25.5);
@@ -368,7 +376,7 @@ check('2.2.5 engine wiring: shared finish line, single finalisation, QA hooks ga
 });
 
 // The real scene builder uses this canvas shim in Node. Browser QA verifies the rendered pixels.
-const { GrandPrixPodium, PODIUM_DURATION, PODIUM_EXIT_DURATION, PODIUM_RESULTS_HOLD, PODIUM_AFTERGLOW_DURATION } =
+const { GrandPrixPodium, PODIUM_DURATION, PODIUM_EXIT_DURATION, PODIUM_RESULTS_HOLD } =
   await gameModule('rendering/GrandPrixPodium.js');
 const points = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 function resultInput(playerPosition = 1, courseCount = 2) {
@@ -457,11 +465,8 @@ check('2.2.7 billboard canvas contains the 26 named results, 20 courses and the 
 });
 check('2.2.7 normal ceremony reveals all rows before 60-second exit and keeps the final board', () => {
   withPodium(flow.snapshotGrandPrixResults(resultInput()), podium => {
-    podium.update(4.99);
-    assert.ok(!podium.skipAvailable);
-    podium.update(.02);
     assert.ok(podium.skipAvailable);
-    podium.update(2);
+    podium.update(7.01);
     assert.ok(podium.diagnostics().particles > 0);
     const cast = podium.diagnostics().people;
     const activeRig = podium.scene.children.filter(item => item.isInstancedMesh && item.instanceMatrix.usage === THREE.DynamicDrawUsage);
@@ -493,27 +498,37 @@ check('2.2.7 normal ceremony reveals all rows before 60-second exit and keeps th
     assert.equal(podium.diagnostics().rowsRevealed, 26);
   });
 });
-check('2.2.7 ceremony skip reveals and holds results before a single exit', () => {
-  for (const start of [5, 23, 36, 51.2, 59.9]) withPodium(flow.snapshotGrandPrixResults(resultInput(3)), podium => {
-    podium.update(start);
-    const final = podium.results;
-    assert.ok(podium.skip());
-    assert.ok(!podium.skip());
-    assert.equal(podium.phase, 'results');
-    podium.update(1.2);
-    assert.equal(podium.diagnostics().rowsRevealed, 26);
-    assert.ok(podium.diagnostics().people > 0);
-    assert.equal(podium.phase, 'results');
-    podium.update(PODIUM_RESULTS_HOLD);
-    assert.equal(podium.phase, 'exit');
-    podium.update(PODIUM_EXIT_DURATION);
-    assert.equal(podium.phase, 'aftermath');
-    assert.equal(podium.diagnostics().people, 0);
-    assert.equal(podium.diagnostics().results, final);
-    assert.ok(podium.diagnostics().aftermath);
-    podium.update(PODIUM_AFTERGLOW_DURATION);
-    assert.ok(!podium.skip());
-  });
+check('Early, mid-show and late skips share the full-show results scene without running another animation', () => {
+  function finalState(podium) {
+    const { board, boardVisible, people, particles, rowsRevealed, splits, reward } = podium.diagnostics();
+    const visible = [];
+    podium.scene.traverseVisible(node => {
+      visible.push({ type: node.type, position: node.position.toArray(), rotation: node.quaternion.toArray(),
+        scale: node.scale.toArray(), intensity: node.intensity });
+    });
+    return { board, boardVisible, people, particles, rowsRevealed, splits, reward, visible,
+      camera: podium.camera.position.toArray(), angle: podium.camera.quaternion.toArray() };
+  }
+  for (const rank of [1, 2, 3]) {
+    const snapshot = flow.snapshotGrandPrixResults(resultInput(rank));
+    let full;
+    withPodium(snapshot, podium => {
+      podium.update(PODIUM_DURATION + PODIUM_EXIT_DURATION + .01);
+      full = finalState(podium);
+      assert.equal(podium.phase, 'aftermath');
+    });
+    for (const time of [0, 7, 23, 36, 51.2, 59.99]) withPodium(snapshot, podium => {
+      podium.update(time);
+      assert.ok(podium.skip());
+      assert.ok(!podium.skip());
+      assert.equal(podium.phase, 'aftermath');
+      assert.ok(podium.update(0));
+      assert.deepEqual(finalState(podium), full);
+      assert.equal(podium.results, snapshot);
+      assert.equal(podium.update(10), false);
+      assert.equal(podium.presentationTime, time);
+    });
+  }
 });
 check('2.2.7 AI wait skip starts with 26 visible results and no invented cast', () => {
   withPodium(flow.snapshotGrandPrixResults(resultInput()), podium => {

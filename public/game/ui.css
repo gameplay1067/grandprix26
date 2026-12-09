@@ -305,9 +305,9 @@ button{font-family:inherit}
 .podium-controls .podium-button{right:clamp(12px,2.5vw,30px);top:clamp(12px,2.5vh,30px);min-height:40px;letter-spacing:.065em;text-transform:none;animation:podium-control-in .38s ease-out both}
 @keyframes podium-control-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
 @media (prefers-reduced-motion:reduce){.podium-controls .podium-button{animation:none}}
-body[data-screen="podium"]:not([data-podium="direct"]) #view{animation:podium-view-in .72s ease-out both}
+body[data-screen="podium"][data-podium="ceremony"] #view{animation:podium-view-in .72s ease-out both}
 @keyframes podium-view-in{from{opacity:.08}to{opacity:1}}
-@media (prefers-reduced-motion:reduce){body[data-screen="podium"]:not([data-podium="direct"]) #view{animation:none}}
+@media (prefers-reduced-motion:reduce){body[data-screen="podium"][data-podium="ceremony"] #view{animation:none}}
 
 .podium-actions{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;max-width:calc(100% - 24px);width:max-content;pointer-events:auto;animation:podium-actions-in .42s ease-out both}
 .podium-actions button{min-height:42px;min-width:clamp(94px,13vw,158px);text-align:center;white-space:nowrap;text-transform:none}
