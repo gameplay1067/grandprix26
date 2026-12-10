@@ -211,7 +211,7 @@ check('2.2.3a user-facing name is GRANDPRIX 26; storage keys unchanged', () => {
 // ---------- 2.2.4 rally realism / speed drift / GP road / secret coin producer ----------
 const gameModule = path => import(new URL(`../public/game/${path}`, import.meta.url).href);
 const { distanceToTrack } = await gameModule('tracks/TrackManager.js');
-const { TRACKS, TRACK_THEMES, TRACK_SCENERY } = await gameModule('tracks/TrackData.js');
+const { TRACKS, TRACK_THEMES, TRACK_SCENERY, TRACK_WORLDS } = await gameModule('tracks/TrackData.js');
 const { buildTrackScenery } = await gameModule('rendering/Renderer.js');
 check('Scenery distances use closed road segments, not just samples', () => {
   const road = [{x:0,z:0},{x:10,z:0},{x:10,z:10},{x:0,z:10}];
@@ -219,7 +219,7 @@ check('Scenery distances use closed road segments, not just samples', () => {
   assert.equal(distanceToTrack({x:-3,z:5},road),3);
   assert.equal(distanceToTrack({x:5,z:0},road),0);
 });
-check('All twenty scenery profiles reserve a landmark, grandstands, props and swept animation clearance', () => {
+check('All twenty worlds retain classic sites and reserve layered scenery over the full circuit', () => {
   const length = 5400, radius = length / (Math.PI * 2);
   const frameAt = distance => {
     const t = distance / radius;
@@ -228,15 +228,20 @@ check('All twenty scenery profiles reserve a landmark, grandstands, props and sw
   };
   const centerline = Array.from({length:640},(_,i)=>frameAt(length*i/640).p);
   assert.equal(new Set(Object.values(TRACK_SCENERY).map(profile=>profile.landmark)).size,20);
+  assert.equal(new Set(Object.values(TRACK_WORLDS).map(profile=>profile.horizon)).size,20);
   for (const {theme:themeId} of TRACKS) {
     const scene = buildTrackScenery(THREE,{themeId,theme:TRACK_THEMES[themeId],length,
       roadWidth:28.6,groundY:-14,centerline,frameAt});
     const initial = scene.audit();
-    assert.deepEqual(initial.counts,{landmark:1,grandstand:2,roadside:6,background:9},themeId);
+    assert.equal(initial.layerSites.original,18,themeId);
+    assert.equal(initial.counts.landmark,1,themeId);
+    for (const band of ['near','mid','far']) assert.ok(initial.layerSites[band]>0,themeId+' '+band);
+    assert.ok(initial.coverage.every(sites=>sites>0),themeId);
+    assert.ok(initial.visibleParts < scene.metrics.parts,themeId);
+    assert.ok(initial.visibleTriangles < scene.metrics.triangles,themeId);
     assert.equal(initial.escaped,0,themeId);
     assert.ok(initial.minClearance >= 28.6/2+35,themeId);
-    assert.ok(scene.metrics.parts>=160 && scene.metrics.animatedParts>=10 && scene.metrics.batches<=14,themeId);
-    assert.ok(scene.metrics.triangles<14000,themeId);
+    assert.ok(scene.metrics.parts>=1200 && scene.metrics.animatedParts>=30,themeId);
     const moving = scene.root.children.find(mesh=>mesh.name.endsWith('-moving'));
     const previous = [...moving.instanceMatrix.array];
     for (let i=0;i<12;i++) {
@@ -244,6 +249,11 @@ check('All twenty scenery profiles reserve a landmark, grandstands, props and sw
       assert.equal(scene.audit().escaped,0,themeId);
     }
     assert.notDeepEqual([...moving.instanceMatrix.array],previous,themeId);
+    const frozen = [...moving.instanceMatrix.array];
+    scene.update(1,frameAt(0).p,false);
+    assert.deepEqual([...moving.instanceMatrix.array],frozen,themeId);
+    scene.update(0,frameAt(length*.5).p,false);
+    assert.equal(scene.audit().escaped,0,themeId);
     const geometries=new Set(),materials=new Set();
     for (const mesh of scene.root.children) {
       mesh.dispose();

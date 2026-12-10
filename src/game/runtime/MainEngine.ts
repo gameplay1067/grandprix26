@@ -53,6 +53,7 @@ const scene=new THREE.Scene();
 scene.background=new THREE.Color(0x070c19);
 scene.fog=new THREE.FogExp2(0x070c19,0.000105);
 const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,12000);
+const sceneryViewDirection=new THREE.Vector3();
 let renderer;
 try {
   renderer=new THREE.WebGLRenderer({canvas:$('view'),antialias:true,powerPreference:'high-performance',failIfMajorPerformanceCaveat:false});
@@ -381,192 +382,196 @@ function buildTrackWorld(index=selectedTrackIndex,placement=null,blendFrom=null,
   trackSceneryLayer=new THREE.Group();trackSceneryLayer.name='track-scenery';trackWorld.add(trackSceneryLayer);trackWorld.userData.sceneryLayer=trackSceneryLayer;
   // Test the full horizontal footprint of large scenery against every section of this road.
   const roadSafetySamples=[];for(let j=0;j<3200;j++)roadSafetySamples.push(trackCurve.getPointAt(j/3200));
-  // An outgoing decorative group must never occupy the next route's corridor.
-  // Give the expansion its own world lifetime, then fade only the new group in.
-  trackEnvironment=buildTrackScenery(THREE,{themeId:selectedTrack.theme,theme,length:trackLength,roadWidth:ROAD_WIDTH,
-    groundY:trackGroundY,centerline:roadSafetySamples,frameAt:trackFrameAt});
-  trackWorld.add(trackEnvironment.root);
-  const vista=trackEnvironment.sites.find(site=>site.kind==='landmark');
-  const vistaApproach=vista?[trackFrameAt(vista.distance-185).p,vista.center]:null;
+  function addLegacyScenery(classicSites){
+    const occupied=[];
+    const vista=classicSites.find(site=>site.kind==='landmark');
+    const vistaApproach=vista?[trackFrameAt(vista.distance-185).p,vista.center]:null;
 
-  function roadSiteClear(pos,footprint,margin=28){
-    // Keep the full prop footprint outside the road, rail, body envelope and a small recovery buffer.
-    if(trackEnvironment.sites.some(site=>Math.hypot(pos.x-site.center.x,pos.z-site.center.z)<site.radius+footprint+4))return false;
-    // Keep the approach to the new skyline or landscape visible through the older scenery.
-    if(vistaApproach&&distanceToTrack(pos,vistaApproach)<footprint+18)return false;
-    const required=footprint+ROAD_WIDTH*.5+2.9+margin,requiredSq=required*required;
-    for(const p of roadSafetySamples){const dx=pos.x-p.x,dz=pos.z-p.z;if(dx*dx+dz*dz<requiredSq)return false;}
-    return true;
-  }
-  function safeRoadsidePosition(frame,side,footprint,offsets,margin=28){
-    for(let attempt=0;attempt<offsets.length*2;attempt++){
-      const direction=attempt<offsets.length?side:-side,offset=offsets[attempt%offsets.length];
-      const candidate=frame.p.clone().addScaledVector(frame.right,direction*offset);
-      if(roadSiteClear(candidate,footprint,margin))return candidate;
+    function roadSiteClear(pos,footprint,margin=28){
+      // Keep the full prop footprint outside the road, rail, body envelope and a small recovery buffer.
+      if(classicSites.some(site=>Math.hypot(pos.x-site.center.x,pos.z-site.center.z)<site.radius+footprint+4))return false;
+      // Keep the approach to the new skyline or landscape visible through the older scenery.
+      if(vistaApproach&&distanceToTrack(pos,vistaApproach)<footprint+18)return false;
+      const required=footprint+ROAD_WIDTH*.5+2.9+margin,requiredSq=required*required;
+      for(const p of roadSafetySamples){const dx=pos.x-p.x,dz=pos.z-p.z;if(dx*dx+dz*dz<requiredSq)return false;}
+      occupied.push({center:pos.clone(),radius:footprint});
+      return true;
     }
-    return null;
-  }
-  function hiddenSceneryInstance(color){return {position:new THREE.Vector3(0,-10000,0),rotation:new THREE.Euler(),scale:new THREE.Vector3(0,0,0),color:new THREE.Color(color||theme.ground)}}
-  // Environment props are instanced for performance; each biome uses a different silhouette.
-  const count=selectedTrack.type==='drift'?180:130,prop=theme.prop;
-  function createInstances(geometry,material,n,makeTransform){const mesh=new THREE.InstancedMesh(geometry,material,n);mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);for(let i=0;i<n;i++){const f=trackFrameAt((i+.35+rnd()*.3)*trackLength/n),side=i%2===0?-1:1,off=makeTransform(f,side,i);dummy.position.copy(off.position);dummy.rotation.copy(off.rotation||new THREE.Euler());dummy.scale.copy(off.scale);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);if(off.color)mesh.setColorAt(i,off.color)}mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;trackSceneryLayer.add(mesh);return mesh}
-  if(prop==='city'||prop==='industrial'||prop==='airport'||prop==='port'||prop==='sky'){
-    const geo=prop==='industrial'?new THREE.CylinderGeometry(.55,.8,1,10):new THREE.BoxGeometry(1,1,1);const mat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.72,metalness:.3,emissive:theme.accent,emissiveIntensity:prop==='city'?.13:.035});
-    createInstances(geo,mat,count,(f,side,i)=>{const width=prop==='airport'?80:28+rnd()*65,depth=prop==='airport'?65:26+rnd()*58,height=prop==='airport'?18+rnd()*22:prop==='sky'?65+rnd()*170:prop==='industrial'?35+rnd()*95:35+rnd()*170;const baseOffset=prop==='airport'?95+rnd()*250:130+rnd()*300,footprint=Math.hypot(width,depth)*.5;const pos=safeRoadsidePosition(f,side,footprint,[baseOffset,baseOffset+110,baseOffset+250],30);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=height/2-.5;return {position:pos,rotation:new THREE.Euler(0,(rnd()-.5)*.45,0),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([0x29394e,0x35485c,0x243449,theme.accent][i%4])}});
-    if(prop==='city'||prop==='industrial'||prop==='sky'){const antennaGeo=new THREE.CylinderGeometry(.18,.3,1,7);const antennaMat=new THREE.MeshStandardMaterial({color:theme.accent,emissive:theme.accent,emissiveIntensity:1.2});createInstances(antennaGeo,antennaMat,Math.floor(count*.35),(f,side)=>{const pos=safeRoadsidePosition(f,side,1,[210+rnd()*260,360+rnd()*260,560+rnd()*280],30);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=40+rnd()*130;return {position:pos,rotation:new THREE.Euler(),scale:new THREE.Vector3(1,60+rnd()*120,1)}})}
-  }else if(prop==='tree'){
-    const trunkMat=new THREE.MeshStandardMaterial({color:0x51402d,roughness:1}),leafMat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:.9,emissive:theme.accent,emissiveIntensity:.06});
-    createInstances(new THREE.CylinderGeometry(.24,.48,1,7),trunkMat,count,(f,side)=>{const pos=safeRoadsidePosition(f,side,2,[85+rnd()*120,240+rnd()*130,420+rnd()*160],22);if(!pos)return hiddenSceneryInstance(0x51402d);pos.y+=7;return {position:pos,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(1,12+rnd()*12,1)}});
-    createInstances(new THREE.ConeGeometry(1,1,7),leafMat,count,(f,side)=>{const width=7+rnd()*7,depth=7+rnd()*7,pos=safeRoadsidePosition(f,side,Math.hypot(width,depth),[100+rnd()*120,260+rnd()*140,450+rnd()*160],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=16;return {position:pos,rotation:new THREE.Euler(),scale:new THREE.Vector3(width,18+rnd()*16,depth),color:new THREE.Color([theme.accent,0x397a53,0x6d9e5e][Math.floor(rnd()*3)])}});
-  }else if(prop==='mountain'){
-    const mat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:1,flatShading:true});
-    const mountainGeo=new THREE.ConeGeometry(1,1,7),mountains=[];
-    function mountainSiteClear(pos,footprint){return roadSiteClear(pos,footprint,32)}
-    for(let i=0;i<count;i++){
-      const d=(i+.35+rnd()*.3)*trackLength/count,f=trackFrameAt(d),side=i%2===0?-1:1;
-      const height=145+rnd()*175,width=92+rnd()*78,depth=100+rnd()*90,footprint=Math.hypot(width,depth);
-      let accepted=null;
-      const offsets=[620+rnd()*300,980+rnd()*360];
-      for(let attempt=0;attempt<offsets.length*2&&!accepted;attempt++){
+    function safeRoadsidePosition(frame,side,footprint,offsets,margin=28){
+      for(let attempt=0;attempt<offsets.length*2;attempt++){
         const direction=attempt<offsets.length?side:-side,offset=offsets[attempt%offsets.length];
-        const pos=f.p.clone().addScaledVector(f.right,direction*offset);
-        if(mountainSiteClear(pos,footprint))accepted=pos;
+        const candidate=frame.p.clone().addScaledVector(frame.right,direction*offset);
+        if(roadSiteClear(candidate,footprint,margin))return candidate;
       }
-      if(accepted){accepted.y=trackGroundY+height*.5;mountains.push({position:accepted,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([theme.ground,0x526a7e,0xc1d6e4][Math.floor(rnd()*3)])});}
+      return null;
     }
-    if(mountains.length){const mesh=new THREE.InstancedMesh(mountainGeo,mat,mountains.length);mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);for(let i=0;i<mountains.length;i++){const off=mountains[i];dummy.position.copy(off.position);dummy.rotation.copy(off.rotation);dummy.scale.copy(off.scale);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,off.color)}mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;trackSceneryLayer.add(mesh);}
-  }else if(prop==='ruin'){
-    const stoneMat=new THREE.MeshStandardMaterial({color:0xb49a70,roughness:.92,metalness:.04});
-    createInstances(new THREE.CylinderGeometry(.8,1,1,8),stoneMat,Math.floor(count*.62),(f,side)=>{const pos=safeRoadsidePosition(f,side,2,[95+rnd()*270,260+rnd()*280,440+rnd()*280],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=9;return {position:pos,rotation:new THREE.Euler(0,rnd()*.25,0),scale:new THREE.Vector3(1.35,18+rnd()*22,1.35),color:new THREE.Color([0xa78e68,0xc1aa83,0x837457][Math.floor(rnd()*3)])}});
-    createInstances(new THREE.BoxGeometry(1,1,1),stoneMat,Math.floor(count*.38),(f,side)=>{const width=18+rnd()*26,depth=8+rnd()*16,pos=safeRoadsidePosition(f,side,Math.hypot(width,depth)*.5,[115+rnd()*310,340+rnd()*280,570+rnd()*300],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=5;return {position:pos,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(width,8+rnd()*18,depth),color:new THREE.Color([0x9e8867,0xb8a17a,0x796d56][Math.floor(rnd()*3)])}});
-  }else{
-    const geo=new THREE.DodecahedronGeometry(1,0),mat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:.95,flatShading:true});
-    createInstances(geo,mat,count,(f,side)=>{
-      const width=16+rnd()*36,height=18+rnd()*55,depth=20+rnd()*46,footprint=Math.hypot(width,depth);
-      const pos=safeRoadsidePosition(f,side,footprint,[120+rnd()*80,260+rnd()*130,430+rnd()*170,650+rnd()*200],30);
-      if(!pos)return hiddenSceneryInstance(theme.ground);
-      pos.y+=8+rnd()*22;
-      return {position:pos,rotation:new THREE.Euler(rnd(),rnd()*Math.PI,rnd()),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([theme.ground,theme.accent,0x776453][Math.floor(rnd()*3)])};
-    });
-  }
+    function hiddenSceneryInstance(color){return {position:new THREE.Vector3(0,-10000,0),rotation:new THREE.Euler(),scale:new THREE.Vector3(0,0,0),color:new THREE.Color(color||theme.ground)}}
+    // Environment props are instanced for performance; each biome uses a different silhouette.
+    const count=selectedTrack.type==='drift'?180:130,prop=theme.prop;
+    function createInstances(geometry,material,n,makeTransform){const mesh=new THREE.InstancedMesh(geometry,material,n);mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);for(let i=0;i<n;i++){const f=trackFrameAt((i+.35+rnd()*.3)*trackLength/n),side=i%2===0?-1:1,off=makeTransform(f,side,i);dummy.position.copy(off.position);dummy.rotation.copy(off.rotation||new THREE.Euler());dummy.scale.copy(off.scale);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);if(off.color)mesh.setColorAt(i,off.color)}mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;trackSceneryLayer.add(mesh);return mesh}
+    if(prop==='city'||prop==='industrial'||prop==='airport'||prop==='port'||prop==='sky'){
+      const geo=prop==='industrial'?new THREE.CylinderGeometry(.55,.8,1,10):new THREE.BoxGeometry(1,1,1);const mat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.72,metalness:.3,emissive:theme.accent,emissiveIntensity:prop==='city'?.13:.035});
+      createInstances(geo,mat,count,(f,side,i)=>{const width=prop==='airport'?80:28+rnd()*65,depth=prop==='airport'?65:26+rnd()*58,height=prop==='airport'?18+rnd()*22:prop==='sky'?65+rnd()*170:prop==='industrial'?35+rnd()*95:35+rnd()*170;const baseOffset=prop==='airport'?95+rnd()*250:130+rnd()*300,footprint=Math.hypot(width,depth)*.5;const pos=safeRoadsidePosition(f,side,footprint,[baseOffset,baseOffset+110,baseOffset+250],30);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=height/2-.5;return {position:pos,rotation:new THREE.Euler(0,(rnd()-.5)*.45,0),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([0x29394e,0x35485c,0x243449,theme.accent][i%4])}});
+      if(prop==='city'||prop==='industrial'||prop==='sky'){const antennaGeo=new THREE.CylinderGeometry(.18,.3,1,7);const antennaMat=new THREE.MeshStandardMaterial({color:theme.accent,emissive:theme.accent,emissiveIntensity:1.2});createInstances(antennaGeo,antennaMat,Math.floor(count*.35),(f,side)=>{const pos=safeRoadsidePosition(f,side,1,[210+rnd()*260,360+rnd()*260,560+rnd()*280],30);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=40+rnd()*130;return {position:pos,rotation:new THREE.Euler(),scale:new THREE.Vector3(1,60+rnd()*120,1)}})}
+    }else if(prop==='tree'){
+      const trunkMat=new THREE.MeshStandardMaterial({color:0x51402d,roughness:1}),leafMat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:.9,emissive:theme.accent,emissiveIntensity:.06});
+      createInstances(new THREE.CylinderGeometry(.24,.48,1,7),trunkMat,count,(f,side)=>{const pos=safeRoadsidePosition(f,side,2,[85+rnd()*120,240+rnd()*130,420+rnd()*160],22);if(!pos)return hiddenSceneryInstance(0x51402d);pos.y+=7;return {position:pos,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(1,12+rnd()*12,1)}});
+      createInstances(new THREE.ConeGeometry(1,1,7),leafMat,count,(f,side)=>{const width=7+rnd()*7,depth=7+rnd()*7,pos=safeRoadsidePosition(f,side,Math.hypot(width,depth),[100+rnd()*120,260+rnd()*140,450+rnd()*160],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=16;return {position:pos,rotation:new THREE.Euler(),scale:new THREE.Vector3(width,18+rnd()*16,depth),color:new THREE.Color([theme.accent,0x397a53,0x6d9e5e][Math.floor(rnd()*3)])}});
+    }else if(prop==='mountain'){
+      const mat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:1,flatShading:true});
+      const mountainGeo=new THREE.ConeGeometry(1,1,7),mountains=[];
+      function mountainSiteClear(pos,footprint){return roadSiteClear(pos,footprint,32)}
+      for(let i=0;i<count;i++){
+        const d=(i+.35+rnd()*.3)*trackLength/count,f=trackFrameAt(d),side=i%2===0?-1:1;
+        const height=145+rnd()*175,width=92+rnd()*78,depth=100+rnd()*90,footprint=Math.hypot(width,depth);
+        let accepted=null;
+        const offsets=[620+rnd()*300,980+rnd()*360];
+        for(let attempt=0;attempt<offsets.length*2&&!accepted;attempt++){
+          const direction=attempt<offsets.length?side:-side,offset=offsets[attempt%offsets.length];
+          const pos=f.p.clone().addScaledVector(f.right,direction*offset);
+          if(mountainSiteClear(pos,footprint))accepted=pos;
+        }
+        if(accepted){accepted.y=trackGroundY+height*.5;mountains.push({position:accepted,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([theme.ground,0x526a7e,0xc1d6e4][Math.floor(rnd()*3)])});}
+      }
+      if(mountains.length){const mesh=new THREE.InstancedMesh(mountainGeo,mat,mountains.length);mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);for(let i=0;i<mountains.length;i++){const off=mountains[i];dummy.position.copy(off.position);dummy.rotation.copy(off.rotation);dummy.scale.copy(off.scale);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,off.color)}mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;trackSceneryLayer.add(mesh);}
+    }else if(prop==='ruin'){
+      const stoneMat=new THREE.MeshStandardMaterial({color:0xb49a70,roughness:.92,metalness:.04});
+      createInstances(new THREE.CylinderGeometry(.8,1,1,8),stoneMat,Math.floor(count*.62),(f,side)=>{const pos=safeRoadsidePosition(f,side,2,[95+rnd()*270,260+rnd()*280,440+rnd()*280],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=9;return {position:pos,rotation:new THREE.Euler(0,rnd()*.25,0),scale:new THREE.Vector3(1.35,18+rnd()*22,1.35),color:new THREE.Color([0xa78e68,0xc1aa83,0x837457][Math.floor(rnd()*3)])}});
+      createInstances(new THREE.BoxGeometry(1,1,1),stoneMat,Math.floor(count*.38),(f,side)=>{const width=18+rnd()*26,depth=8+rnd()*16,pos=safeRoadsidePosition(f,side,Math.hypot(width,depth)*.5,[115+rnd()*310,340+rnd()*280,570+rnd()*300],24);if(!pos)return hiddenSceneryInstance(theme.ground);pos.y+=5;return {position:pos,rotation:new THREE.Euler(0,rnd()*Math.PI,0),scale:new THREE.Vector3(width,8+rnd()*18,depth),color:new THREE.Color([0x9e8867,0xb8a17a,0x796d56][Math.floor(rnd()*3)])}});
+    }else{
+      const geo=new THREE.DodecahedronGeometry(1,0),mat=new THREE.MeshStandardMaterial({color:theme.accent,roughness:.95,flatShading:true});
+      createInstances(geo,mat,count,(f,side)=>{
+        const width=16+rnd()*36,height=18+rnd()*55,depth=20+rnd()*46,footprint=Math.hypot(width,depth);
+        const pos=safeRoadsidePosition(f,side,footprint,[120+rnd()*80,260+rnd()*130,430+rnd()*170,650+rnd()*200],30);
+        if(!pos)return hiddenSceneryInstance(theme.ground);
+        pos.y+=8+rnd()*22;
+        return {position:pos,rotation:new THREE.Euler(rnd(),rnd()*Math.PI,rnd()),scale:new THREE.Vector3(width,height,depth),color:new THREE.Color([theme.ground,theme.accent,0x776453][Math.floor(rnd()*3)])};
+      });
+    }
 
-  // BIOME LANDMARKS: distinctive, readable silhouettes kept well outside the driving envelope.
-  const landmarkStone=new THREE.MeshStandardMaterial({color:0x766b5d,roughness:.96,flatShading:true});
-  const landmarkDark=new THREE.MeshBasicMaterial({color:0x080d13});
-  const landmarkWood=new THREE.MeshStandardMaterial({color:0x64462d,roughness:.9});
-  const landmarkSand=new THREE.MeshStandardMaterial({color:0xb58a55,roughness:1});
-  const landmarkWater=new THREE.MeshStandardMaterial({color:0x238da6,roughness:.28,metalness:.12,emissive:0x073743,emissiveIntensity:.16});
-  const landmarkIce=new THREE.MeshStandardMaterial({color:0xa9e7f4,roughness:.23,metalness:.12,emissive:0x2d9bb7,emissiveIntensity:.22,flatShading:true});
-  const landmarkPalm=new THREE.MeshStandardMaterial({color:0x4f8b48,roughness:.92,emissive:0x173c18,emissiveIntensity:.08});
-  function landmarkGroup(distance,side,offset,faceRoad=false,footprint=18){
-    const f=trackFrameAt(distance);
-    const position=safeRoadsidePosition(f,side,footprint,[offset,offset+64,offset+128,offset+208],20);
-    if(!position)return null;
-    const group=new THREE.Group();group.position.set(position.x,f.p.y,position.z);
-    group.rotation.y=trackYawAt(distance)+(faceRoad?side*Math.PI/2:0);trackSceneryLayer.add(group);return group;
-  }
-  function landmarkMesh(group,geometry,material,x,y,z,rx=0,ry=0,rz=0){const mesh=new THREE.Mesh(geometry,material);mesh.position.set(x,y,z);mesh.rotation.set(rx,ry,rz);mesh.castShadow=false;mesh.receiveShadow=false;group.add(mesh);return mesh;}
-  function addMineEntrance(distance,side,offset=118,icy=false){
-    const g=landmarkGroup(distance,side,offset,true,24);if(!g)return;const rock=icy?landmarkIce:landmarkStone,opening=landmarkDark;
-    landmarkMesh(g,new THREE.BoxGeometry(5,15,5),rock,-12,7.5,0,0,0,-.08);
-    landmarkMesh(g,new THREE.BoxGeometry(5,15,5),rock,12,7.5,0,0,0,.08);
-    landmarkMesh(g,new THREE.BoxGeometry(29,4.4,7),rock,0,15.1,0,0,0,0);
-    landmarkMesh(g,new THREE.PlaneGeometry(21,12),opening,0,6.4,-3,0,0,0);
-    landmarkMesh(g,new THREE.BoxGeometry(1.1,.55,15),landmarkWood,-2.8,.3,-8,0,0,0);
-    landmarkMesh(g,new THREE.BoxGeometry(1.1,.55,15),landmarkWood,2.8,.3,-8,0,0,0);
-    landmarkMesh(g,new THREE.BoxGeometry(7,.7,1.1),landmarkWood,0,.65,-8,0,0,0);
-    // Ore piles / ice crystals make the landmark legible at speed.
-    if(icy){for(let i=0;i<5;i++)landmarkMesh(g,new THREE.ConeGeometry(2.3,8+rnd()*7,5),landmarkIce,-19+i*9,4,-8-rnd()*6,0,rnd()*Math.PI,0);}
-    else{for(let i=0;i<4;i++)landmarkMesh(g,new THREE.DodecahedronGeometry(2.4,0),landmarkSand,-18+i*12,1.4,-9-rnd()*4,rnd(),rnd(),rnd());}
-  }
-  function addDesertWell(distance,side){
-    const g=landmarkGroup(distance,side,82,false,9);if(!g)return;
-    landmarkMesh(g,new THREE.CylinderGeometry(4.1,4.4,2.4,14,1,true),landmarkStone,0,1.2,0);
-    landmarkMesh(g,new THREE.TorusGeometry(4.1,.35,8,20),landmarkSand,0,2.35,0,Math.PI/2,0,0);
-    landmarkMesh(g,new THREE.CylinderGeometry(2.65,2.65,.18,20),landmarkWater,0,1.35,0);
-    for(const x of [-3.1,3.1])landmarkMesh(g,new THREE.BoxGeometry(.42,5.8,.42),landmarkWood,x,4.5,0);
-    landmarkMesh(g,new THREE.BoxGeometry(7.2,.5,.55),landmarkWood,0,7.3,0);
-    landmarkMesh(g,new THREE.BoxGeometry(1.1,1.4,1.1),landmarkWood,0,4.9,0);
-  }
-  function addOasis(distance,side){
-    const g=landmarkGroup(distance,side,142,false,34);if(!g)return;
-    landmarkMesh(g,new THREE.TorusGeometry(25,.95,8,40),landmarkSand,0,.12,0,Math.PI/2,0,0);
-    landmarkMesh(g,new THREE.CircleGeometry(23,32),landmarkWater,0,.18,0,-Math.PI/2,0,0);
-    for(const [x,z,lean] of [[-29,-8,-.18],[24,-12,.14],[4,28,-.08]]){
-      landmarkMesh(g,new THREE.CylinderGeometry(.65,.95,10,7),landmarkWood,x,5,z,0,0,lean);
-      const crown=new THREE.Group();crown.position.set(x,10,z);g.add(crown);
-      for(let k=0;k<6;k++){const leaf=landmarkMesh(crown,new THREE.ConeGeometry(1.1,9,5),landmarkPalm,Math.cos(k*Math.PI/3)*3,1.3,Math.sin(k*Math.PI/3)*3,0,0,Math.PI/2-Math.PI/3);leaf.rotation.z=Math.PI/2;leaf.rotation.y=k*Math.PI/3;}
+    // BIOME LANDMARKS: distinctive, readable silhouettes kept well outside the driving envelope.
+    const landmarkStone=new THREE.MeshStandardMaterial({color:0x766b5d,roughness:.96,flatShading:true});
+    const landmarkDark=new THREE.MeshBasicMaterial({color:0x080d13});
+    const landmarkWood=new THREE.MeshStandardMaterial({color:0x64462d,roughness:.9});
+    const landmarkSand=new THREE.MeshStandardMaterial({color:0xb58a55,roughness:1});
+    const landmarkWater=new THREE.MeshStandardMaterial({color:0x238da6,roughness:.28,metalness:.12,emissive:0x073743,emissiveIntensity:.16});
+    const landmarkIce=new THREE.MeshStandardMaterial({color:0xa9e7f4,roughness:.23,metalness:.12,emissive:0x2d9bb7,emissiveIntensity:.22,flatShading:true});
+    const landmarkPalm=new THREE.MeshStandardMaterial({color:0x4f8b48,roughness:.92,emissive:0x173c18,emissiveIntensity:.08});
+    function landmarkGroup(distance,side,offset,faceRoad=false,footprint=18){
+      const f=trackFrameAt(distance);
+      const position=safeRoadsidePosition(f,side,footprint,[offset,offset+64,offset+128,offset+208],20);
+      if(!position)return null;
+      const group=new THREE.Group();group.position.set(position.x,f.p.y,position.z);
+      group.rotation.y=trackYawAt(distance)+(faceRoad?side*Math.PI/2:0);trackSceneryLayer.add(group);return group;
     }
-  }
-  function addWindmill(distance,side){
-    const g=landmarkGroup(distance,side,108,false,48);if(!g)return;
-    landmarkMesh(g,new THREE.CylinderGeometry(1.2,2.2,19,8),landmarkWood,0,9.5,0);
-    landmarkMesh(g,new THREE.SphereGeometry(1.35,10,8),landmarkSand,0,19,0);
-    const rotor=new THREE.Group();rotor.position.set(0,19,0);g.add(rotor);
-    for(let k=0;k<4;k++){const blade=landmarkMesh(rotor,new THREE.BoxGeometry(1.2,10,.42),landmarkWood,0,5.2,0);blade.rotation.z=k*Math.PI/2;}
-    landmarkMesh(g,new THREE.BoxGeometry(18,10,13),new THREE.MeshStandardMaterial({color:0x8a7658,roughness:1}),24,5,0);
-    landmarkMesh(g,new THREE.ConeGeometry(13,7,4),new THREE.MeshStandardMaterial({color:0x5a5045,roughness:1}),24,13,0,0,Math.PI/4,0);
-    landmarkMesh(g,new THREE.CylinderGeometry(4,4,17,12),new THREE.MeshStandardMaterial({color:0xaaa18a,roughness:.82}),43,8.5,-9);
-  }
-  function addTunnelSegment(centerDistance,length=92,icy=false){
-    const along=28,across=24,radius=ROAD_WIDTH/2+6,roofPositions=[],roofIndices=[];
-    for(let i=0;i<=along;i++){
-      const d=centerDistance-length/2+length*i/along,f=trackFrameAt(d);
-      for(let j=0;j<=across;j++){
-        const u=-1+2*j/across,x=radius*u,y=4.1+9.6*Math.sqrt(Math.max(0,1-u*u));
-        const p=f.p.clone().addScaledVector(f.right,x);p.y=f.p.y+y;roofPositions.push(p.x,p.y,p.z);
-        if(i<along&&j<across){const a=i*(across+1)+j,b=a+across+1;roofIndices.push(a,b,a+1,b,b+1,a+1);}
+    function landmarkMesh(group,geometry,material,x,y,z,rx=0,ry=0,rz=0){const mesh=new THREE.Mesh(geometry,material);mesh.position.set(x,y,z);mesh.rotation.set(rx,ry,rz);mesh.castShadow=false;mesh.receiveShadow=false;group.add(mesh);return mesh;}
+    function addMineEntrance(distance,side,offset=118,icy=false){
+      const g=landmarkGroup(distance,side,offset,true,24);if(!g)return;const rock=icy?landmarkIce:landmarkStone,opening=landmarkDark;
+      landmarkMesh(g,new THREE.BoxGeometry(5,15,5),rock,-12,7.5,0,0,0,-.08);
+      landmarkMesh(g,new THREE.BoxGeometry(5,15,5),rock,12,7.5,0,0,0,.08);
+      landmarkMesh(g,new THREE.BoxGeometry(29,4.4,7),rock,0,15.1,0,0,0,0);
+      landmarkMesh(g,new THREE.PlaneGeometry(21,12),opening,0,6.4,-3,0,0,0);
+      landmarkMesh(g,new THREE.BoxGeometry(1.1,.55,15),landmarkWood,-2.8,.3,-8,0,0,0);
+      landmarkMesh(g,new THREE.BoxGeometry(1.1,.55,15),landmarkWood,2.8,.3,-8,0,0,0);
+      landmarkMesh(g,new THREE.BoxGeometry(7,.7,1.1),landmarkWood,0,.65,-8,0,0,0);
+      // Ore piles / ice crystals make the landmark legible at speed.
+      if(icy){for(let i=0;i<5;i++)landmarkMesh(g,new THREE.ConeGeometry(2.3,8+rnd()*7,5),landmarkIce,-19+i*9,4,-8-rnd()*6,0,rnd()*Math.PI,0);}
+      else{for(let i=0;i<4;i++)landmarkMesh(g,new THREE.DodecahedronGeometry(2.4,0),landmarkSand,-18+i*12,1.4,-9-rnd()*4,rnd(),rnd(),rnd());}
+    }
+    function addDesertWell(distance,side){
+      const g=landmarkGroup(distance,side,82,false,9);if(!g)return;
+      landmarkMesh(g,new THREE.CylinderGeometry(4.1,4.4,2.4,14,1,true),landmarkStone,0,1.2,0);
+      landmarkMesh(g,new THREE.TorusGeometry(4.1,.35,8,20),landmarkSand,0,2.35,0,Math.PI/2,0,0);
+      landmarkMesh(g,new THREE.CylinderGeometry(2.65,2.65,.18,20),landmarkWater,0,1.35,0);
+      for(const x of [-3.1,3.1])landmarkMesh(g,new THREE.BoxGeometry(.42,5.8,.42),landmarkWood,x,4.5,0);
+      landmarkMesh(g,new THREE.BoxGeometry(7.2,.5,.55),landmarkWood,0,7.3,0);
+      landmarkMesh(g,new THREE.BoxGeometry(1.1,1.4,1.1),landmarkWood,0,4.9,0);
+    }
+    function addOasis(distance,side){
+      const g=landmarkGroup(distance,side,142,false,34);if(!g)return;
+      landmarkMesh(g,new THREE.TorusGeometry(25,.95,8,40),landmarkSand,0,.12,0,Math.PI/2,0,0);
+      landmarkMesh(g,new THREE.CircleGeometry(23,32),landmarkWater,0,.18,0,-Math.PI/2,0,0);
+      for(const [x,z,lean] of [[-29,-8,-.18],[24,-12,.14],[4,28,-.08]]){
+        landmarkMesh(g,new THREE.CylinderGeometry(.65,.95,10,7),landmarkWood,x,5,z,0,0,lean);
+        const crown=new THREE.Group();crown.position.set(x,10,z);g.add(crown);
+        for(let k=0;k<6;k++){const leaf=landmarkMesh(crown,new THREE.ConeGeometry(1.1,9,5),landmarkPalm,Math.cos(k*Math.PI/3)*3,1.3,Math.sin(k*Math.PI/3)*3,0,0,Math.PI/2-Math.PI/3);leaf.rotation.z=Math.PI/2;leaf.rotation.y=k*Math.PI/3;}
       }
     }
-    const roofGeo=new THREE.BufferGeometry();roofGeo.setAttribute('position',new THREE.Float32BufferAttribute(roofPositions,3));roofGeo.setIndex(roofIndices);roofGeo.computeVertexNormals();
-    const roofMat=new THREE.MeshStandardMaterial({color:icy?0x426477:0x34312f,roughness:.98,metalness:.02,side:THREE.DoubleSide,emissive:icy?0x143c4b:0x080707,emissiveIntensity:.16});
-    const roof=new THREE.Mesh(roofGeo,roofMat);roof.castShadow=false;roof.receiveShadow=false;trackSceneryLayer.add(roof);
-    // Short side walls close the cave silhouette without entering the vehicle envelope.
-    for(const side of [-1,1]){
-      const wallPos=[],wallIdx=[];
-      for(let i=0;i<=along;i++){const d=centerDistance-length/2+length*i/along,f=trackFrameAt(d);for(let j=0;j<=4;j++){const p=f.p.clone().addScaledVector(f.right,side*radius);p.y=f.p.y+j*1.025;wallPos.push(p.x,p.y,p.z);if(i<along&&j<4){const a=i*5+j,b=a+5;wallIdx.push(a,a+1,b,b,a+1,b+1);}}}
-      const wg=new THREE.BufferGeometry();wg.setAttribute('position',new THREE.Float32BufferAttribute(wallPos,3));wg.setIndex(wallIdx);wg.computeVertexNormals();const wm=new THREE.MeshStandardMaterial({color:icy?0x587f91:0x4a433e,roughness:1,side:THREE.DoubleSide});const wall=new THREE.Mesh(wg,wm);wall.castShadow=false;wall.receiveShadow=false;trackSceneryLayer.add(wall);
+    function addWindmill(distance,side){
+      const g=landmarkGroup(distance,side,108,false,48);if(!g)return;
+      landmarkMesh(g,new THREE.CylinderGeometry(1.2,2.2,19,8),landmarkWood,0,9.5,0);
+      landmarkMesh(g,new THREE.SphereGeometry(1.35,10,8),landmarkSand,0,19,0);
+      const rotor=new THREE.Group();rotor.position.set(0,19,0);g.add(rotor);
+      for(let k=0;k<4;k++){const blade=landmarkMesh(rotor,new THREE.BoxGeometry(1.2,10,.42),landmarkWood,0,5.2,0);blade.rotation.z=k*Math.PI/2;}
+      landmarkMesh(g,new THREE.BoxGeometry(18,10,13),new THREE.MeshStandardMaterial({color:0x8a7658,roughness:1}),24,5,0);
+      landmarkMesh(g,new THREE.ConeGeometry(13,7,4),new THREE.MeshStandardMaterial({color:0x5a5045,roughness:1}),24,13,0,0,Math.PI/4,0);
+      landmarkMesh(g,new THREE.CylinderGeometry(4,4,17,12),new THREE.MeshStandardMaterial({color:0xaaa18a,roughness:.82}),43,8.5,-9);
     }
-    const archMat=new THREE.MeshStandardMaterial({color:icy?0x9ad9ec:0x776d63,roughness:.9,metalness:.03});
-    for(const d of [centerDistance-length/2,centerDistance+length/2]){
-      const f=trackFrameAt(d),points=[];
-      for(let j=0;j<=28;j++){const a=Math.PI*j/28,x=-radius*Math.cos(a),y=4.1+9.6*Math.sin(a),p=f.p.clone().addScaledVector(f.right,x);p.y=f.p.y+y;points.push(p)}
-      const archCurve=new THREE.CatmullRomCurve3(points);const arch=new THREE.Mesh(new THREE.TubeGeometry(archCurve,48,.82,8,false),archMat);arch.castShadow=false;arch.receiveShadow=false;trackSceneryLayer.add(arch);
+    function addTunnelSegment(centerDistance,length=92,icy=false){
+      const along=28,across=24,radius=ROAD_WIDTH/2+6,roofPositions=[],roofIndices=[];
+      for(let i=0;i<=along;i++){
+        const d=centerDistance-length/2+length*i/along,f=trackFrameAt(d);
+        for(let j=0;j<=across;j++){
+          const u=-1+2*j/across,x=radius*u,y=4.1+9.6*Math.sqrt(Math.max(0,1-u*u));
+          const p=f.p.clone().addScaledVector(f.right,x);p.y=f.p.y+y;roofPositions.push(p.x,p.y,p.z);
+          if(i<along&&j<across){const a=i*(across+1)+j,b=a+across+1;roofIndices.push(a,b,a+1,b,b+1,a+1);}
+        }
+      }
+      const roofGeo=new THREE.BufferGeometry();roofGeo.setAttribute('position',new THREE.Float32BufferAttribute(roofPositions,3));roofGeo.setIndex(roofIndices);roofGeo.computeVertexNormals();
+      const roofMat=new THREE.MeshStandardMaterial({color:icy?0x426477:0x34312f,roughness:.98,metalness:.02,side:THREE.DoubleSide,emissive:icy?0x143c4b:0x080707,emissiveIntensity:.16});
+      const roof=new THREE.Mesh(roofGeo,roofMat);roof.castShadow=false;roof.receiveShadow=false;trackSceneryLayer.add(roof);
+      // Short side walls close the cave silhouette without entering the vehicle envelope.
+      for(const side of [-1,1]){
+        const wallPos=[],wallIdx=[];
+        for(let i=0;i<=along;i++){const d=centerDistance-length/2+length*i/along,f=trackFrameAt(d);for(let j=0;j<=4;j++){const p=f.p.clone().addScaledVector(f.right,side*radius);p.y=f.p.y+j*1.025;wallPos.push(p.x,p.y,p.z);if(i<along&&j<4){const a=i*5+j,b=a+5;wallIdx.push(a,a+1,b,b,a+1,b+1);}}}
+        const wg=new THREE.BufferGeometry();wg.setAttribute('position',new THREE.Float32BufferAttribute(wallPos,3));wg.setIndex(wallIdx);wg.computeVertexNormals();const wm=new THREE.MeshStandardMaterial({color:icy?0x587f91:0x4a433e,roughness:1,side:THREE.DoubleSide});const wall=new THREE.Mesh(wg,wm);wall.castShadow=false;wall.receiveShadow=false;trackSceneryLayer.add(wall);
+      }
+      const archMat=new THREE.MeshStandardMaterial({color:icy?0x9ad9ec:0x776d63,roughness:.9,metalness:.03});
+      for(const d of [centerDistance-length/2,centerDistance+length/2]){
+        const f=trackFrameAt(d),points=[];
+        for(let j=0;j<=28;j++){const a=Math.PI*j/28,x=-radius*Math.cos(a),y=4.1+9.6*Math.sin(a),p=f.p.clone().addScaledVector(f.right,x);p.y=f.p.y+y;points.push(p)}
+        const archCurve=new THREE.CatmullRomCurve3(points);const arch=new THREE.Mesh(new THREE.TubeGeometry(archCurve,48,.82,8,false),archMat);arch.castShadow=false;arch.receiveShadow=false;trackSceneryLayer.add(arch);
+      }
+      const lampMat=new THREE.MeshStandardMaterial({color:icy?0x9ceeff:0xffc987,emissive:icy?0x4bc7e9:0xff8b3d,emissiveIntensity:1.25});
+      for(let i=1;i<7;i++){const f=trackFrameAt(centerDistance-length/2+length*i/7);for(const side of [-1,1]){const lamp=new THREE.Mesh(new THREE.BoxGeometry(.65,.28,1.3),lampMat);lamp.position.copy(f.p).addScaledVector(f.right,side*(ROAD_WIDTH/2+1.9));lamp.position.y=f.p.y+5.2;lamp.rotation.y=trackYawAt(centerDistance-length/2+length*i/7);trackSceneryLayer.add(lamp)}}
     }
-    const lampMat=new THREE.MeshStandardMaterial({color:icy?0x9ceeff:0xffc987,emissive:icy?0x4bc7e9:0xff8b3d,emissiveIntensity:1.25});
-    for(let i=1;i<7;i++){const f=trackFrameAt(centerDistance-length/2+length*i/7);for(const side of [-1,1]){const lamp=new THREE.Mesh(new THREE.BoxGeometry(.65,.28,1.3),lampMat);lamp.position.copy(f.p).addScaledVector(f.right,side*(ROAD_WIDTH/2+1.9));lamp.position.y=f.p.y+5.2;lamp.rotation.y=trackYawAt(centerDistance-length/2+length*i/7);trackSceneryLayer.add(lamp)}}
-  }
-  if(['desert','desertnight'].includes(selectedTrack.theme)){
-    addDesertWell(trackLength*.22,-1);addOasis(trackLength*.7,1);addMineEntrance(trackLength*.48,-1,132,false);
-  }
-  if(['snow','glacier','highland','forest','cliffs'].includes(selectedTrack.theme)){
-    addTunnelSegment(trackLength*.56,selectedTrack.theme==='glacier'?118:92,selectedTrack.theme==='snow'||selectedTrack.theme==='glacier');
-    if(['highland','forest','cliffs'].includes(selectedTrack.theme))addMineEntrance(trackLength*.34,1,138,false);
-    if(selectedTrack.theme==='snow'||selectedTrack.theme==='glacier'){
-      const lodge=landmarkGroup(trackLength*.78,-1,112,false,20);if(lodge){landmarkMesh(lodge,new THREE.BoxGeometry(22,11,17),new THREE.MeshStandardMaterial({color:0x536d7d,roughness:.94}),0,5.5,0);landmarkMesh(lodge,new THREE.ConeGeometry(16,9,4),landmarkIce,0,15,0,0,Math.PI/4,0);}
-      for(let i=0;i<8;i++){const d=trackLength*(.18+i*.075),side=i%2?-1:1,g=landmarkGroup(d,side,82+rnd()*22,false,8);if(g)landmarkMesh(g,new THREE.ConeGeometry(3+rnd()*2,14+rnd()*11,5),landmarkIce,0,7,0,0,rnd()*Math.PI,0);}
+    if(['desert','desertnight'].includes(selectedTrack.theme)){
+      addDesertWell(trackLength*.22,-1);addOasis(trackLength*.7,1);addMineEntrance(trackLength*.48,-1,132,false);
     }
+    if(['snow','glacier','highland','forest','cliffs'].includes(selectedTrack.theme)){
+      addTunnelSegment(trackLength*.56,selectedTrack.theme==='glacier'?118:92,selectedTrack.theme==='snow'||selectedTrack.theme==='glacier');
+      if(['highland','forest','cliffs'].includes(selectedTrack.theme))addMineEntrance(trackLength*.34,1,138,false);
+      if(selectedTrack.theme==='snow'||selectedTrack.theme==='glacier'){
+        const lodge=landmarkGroup(trackLength*.78,-1,112,false,20);if(lodge){landmarkMesh(lodge,new THREE.BoxGeometry(22,11,17),new THREE.MeshStandardMaterial({color:0x536d7d,roughness:.94}),0,5.5,0);landmarkMesh(lodge,new THREE.ConeGeometry(16,9,4),landmarkIce,0,15,0,0,Math.PI/4,0);}
+        for(let i=0;i<8;i++){const d=trackLength*(.18+i*.075),side=i%2?-1:1,g=landmarkGroup(d,side,82+rnd()*22,false,8);if(g)landmarkMesh(g,new THREE.ConeGeometry(3+rnd()*2,14+rnd()*11,5),landmarkIce,0,7,0,0,rnd()*Math.PI,0);}
+      }
+    }
+    if(selectedTrack.theme==='countryside'){
+      addWindmill(trackLength*.24,-1);addWindmill(trackLength*.68,1);
+      const tower=landmarkGroup(trackLength*.48,1,118,false,9);if(tower){landmarkMesh(tower,new THREE.CylinderGeometry(1.2,1.5,15,10),landmarkWood,0,7.5,0);landmarkMesh(tower,new THREE.CylinderGeometry(5,5,1.5,12),landmarkSand,0,15.2,0);landmarkMesh(tower,new THREE.ConeGeometry(5,3.5,10),landmarkWood,0,17.5,0);}
+    }
+    // Water coves and shoreline patches for coastal/harbor/resort routes.
+    if(['coast','port','cliffs','resort'].includes(selectedTrack.theme)){
+      water.hasCurrent.value=true;
+      water.current.value.forEach((patch,i)=>{
+        const f=trackFrameAt((i+.25)*trackLength/SHORE_PATCH_COUNT),side=i%2===0?-1:1;
+        const pos=f.p.clone().addScaledVector(f.right,side*(1150+rnd()*650)),radius=550+rnd()*550;
+        patch.set(pos.x,pos.z,1/(radius*1.35),1/(radius*.85));
+      });
+    }
+    // Roadside lights and reflective markers; density follows the route's character.
+    const lightN=selectedTrack.type==='speed'?145:205;const poleGeo=new THREE.CylinderGeometry(.12,.2,7,7),headGeo=new THREE.BoxGeometry(1.5,.18,.58),poleMat=new THREE.MeshStandardMaterial({color:theme.rail,metalness:.75,roughness:.36}),lightMat=new THREE.MeshStandardMaterial({color:theme.edgeA,emissive:theme.edgeA,emissiveIntensity:2.0,roughness:.28});
+    const poles=new THREE.InstancedMesh(poleGeo,poleMat,lightN),heads=new THREE.InstancedMesh(headGeo,lightMat,lightN);
+    for(let i=0;i<lightN;i++){const f=trackFrameAt(i*trackLength/lightN),side=i%2===0?-1:1,pos=f.p.clone().addScaledVector(f.right,side*(ROAD_WIDTH/2+5.5));dummy.position.set(pos.x,f.p.y+3.5,pos.z);dummy.rotation.set(0,Math.atan2(-f.tangent.x,-f.tangent.z),0);dummy.scale.set(1,1,1);dummy.updateMatrix();poles.setMatrixAt(i,dummy.matrix);dummy.position.set(pos.x+side*.55,f.p.y+7,pos.z);dummy.updateMatrix();heads.setMatrixAt(i,dummy.matrix)}poles.instanceMatrix.needsUpdate=true;heads.instanceMatrix.needsUpdate=true;trackSceneryLayer.add(poles,heads);
+    // A handful of biome-specific route markers make corners easier to read.
+    const markerCount=selectedTrack.type==='drift'?34:22,markerGeo=new THREE.BoxGeometry(.28,3.2,.28),markerMat=new THREE.MeshStandardMaterial({color:theme.edgeB,emissive:theme.edgeB,emissiveIntensity:1.1});const markers=new THREE.InstancedMesh(markerGeo,markerMat,markerCount);
+    for(let i=0;i<markerCount;i++){const f=trackFrameAt((i+.4)*trackLength/markerCount),side=i%2===0?-1:1,pos=f.p.clone().addScaledVector(f.right,side*(ROAD_WIDTH/2+2.8));dummy.position.set(pos.x,f.p.y+1.6,pos.z);dummy.rotation.set(0,Math.atan2(-f.tangent.x,-f.tangent.z),0);dummy.updateMatrix();markers.setMatrixAt(i,dummy.matrix)}markers.instanceMatrix.needsUpdate=true;trackSceneryLayer.add(markers);
+    return occupied;
   }
-  if(selectedTrack.theme==='countryside'){
-    addWindmill(trackLength*.24,-1);addWindmill(trackLength*.68,1);
-    const tower=landmarkGroup(trackLength*.48,1,118,false,9);if(tower){landmarkMesh(tower,new THREE.CylinderGeometry(1.2,1.5,15,10),landmarkWood,0,7.5,0);landmarkMesh(tower,new THREE.CylinderGeometry(5,5,1.5,12),landmarkSand,0,15.2,0);landmarkMesh(tower,new THREE.ConeGeometry(5,3.5,10),landmarkWood,0,17.5,0);}
-  }
-  // Water coves and shoreline patches for coastal/harbor/resort routes.
-  if(['coast','port','cliffs','resort'].includes(selectedTrack.theme)){
-    water.hasCurrent.value=true;
-    water.current.value.forEach((patch,i)=>{
-      const f=trackFrameAt((i+.25)*trackLength/SHORE_PATCH_COUNT),side=i%2===0?-1:1;
-      const pos=f.p.clone().addScaledVector(f.right,side*(1150+rnd()*650)),radius=550+rnd()*550;
-      patch.set(pos.x,pos.z,1/(radius*1.35),1/(radius*.85));
-    });
-  }
-  // Roadside lights and reflective markers; density follows the route's character.
-  const lightN=selectedTrack.type==='speed'?145:205;const poleGeo=new THREE.CylinderGeometry(.12,.2,7,7),headGeo=new THREE.BoxGeometry(1.5,.18,.58),poleMat=new THREE.MeshStandardMaterial({color:theme.rail,metalness:.75,roughness:.36}),lightMat=new THREE.MeshStandardMaterial({color:theme.edgeA,emissive:theme.edgeA,emissiveIntensity:2.0,roughness:.28});
-  const poles=new THREE.InstancedMesh(poleGeo,poleMat,lightN),heads=new THREE.InstancedMesh(headGeo,lightMat,lightN);
-  for(let i=0;i<lightN;i++){const f=trackFrameAt(i*trackLength/lightN),side=i%2===0?-1:1,pos=f.p.clone().addScaledVector(f.right,side*(ROAD_WIDTH/2+5.5));dummy.position.set(pos.x,f.p.y+3.5,pos.z);dummy.rotation.set(0,Math.atan2(-f.tangent.x,-f.tangent.z),0);dummy.scale.set(1,1,1);dummy.updateMatrix();poles.setMatrixAt(i,dummy.matrix);dummy.position.set(pos.x+side*.55,f.p.y+7,pos.z);dummy.updateMatrix();heads.setMatrixAt(i,dummy.matrix)}poles.instanceMatrix.needsUpdate=true;heads.instanceMatrix.needsUpdate=true;trackSceneryLayer.add(poles,heads);
-  // A handful of biome-specific route markers make corners easier to read.
-  const markerCount=selectedTrack.type==='drift'?34:22,markerGeo=new THREE.BoxGeometry(.28,3.2,.28),markerMat=new THREE.MeshStandardMaterial({color:theme.edgeB,emissive:theme.edgeB,emissiveIntensity:1.1});const markers=new THREE.InstancedMesh(markerGeo,markerMat,markerCount);
-  for(let i=0;i<markerCount;i++){const f=trackFrameAt((i+.4)*trackLength/markerCount),side=i%2===0?-1:1,pos=f.p.clone().addScaledVector(f.right,side*(ROAD_WIDTH/2+2.8));dummy.position.set(pos.x,f.p.y+1.6,pos.z);dummy.rotation.set(0,Math.atan2(-f.tangent.x,-f.tangent.z),0);dummy.updateMatrix();markers.setMatrixAt(i,dummy.matrix)}markers.instanceMatrix.needsUpdate=true;trackSceneryLayer.add(markers);
+  // The expanded world is rebuilt for each actual route, including GP seams.
+  trackEnvironment=buildTrackScenery(THREE,{themeId:selectedTrack.theme,theme,length:trackLength,roadWidth:ROAD_WIDTH,
+    groundY:trackGroundY,centerline:roadSafetySamples,frameAt:trackFrameAt,reserveLegacy:addLegacyScenery});
+  trackWorld.add(trackEnvironment.root);
   if(blendFrom){fadeInTrackScenery(8.2);setSceneryFade(trackEnvironment.root,1,2.1);}
 }
 buildTrackWorld(selectedTrackIndex);
@@ -2285,7 +2290,8 @@ function animate(now){
   if(gameState!=='paused')updateTrackNotice(frameDt);
   updateSkipButton();
   updateStageVisualBlend(frameDt);
-  if(gameState!=='paused'&&effectsEnabled)trackEnvironment?.update(frameDt);
+  camera.getWorldDirection(sceneryViewDirection);
+  trackEnvironment?.update(frameDt,camera.position,gameState!=='paused'&&effectsEnabled,sceneryViewDirection);
   if(toastTimer>0){toastTimer-=frameDt;if(toastTimer<=0)$('toast').classList.remove('show')}
   renderer.render(scene,camera);
   updatePerformanceOverlay(now,rawFrameMs);
@@ -2319,7 +2325,7 @@ if(new URLSearchParams(location.search).get('qa')==='1'){
       let layers=0;
       scene.traverse(node=>{if(node.name==='track-environment')layers++});
       return {...trackEnvironment.metrics,...trackEnvironment.audit(),layers,
-        sites:trackEnvironment.sites.map(site=>({kind:site.kind,distance:site.distance,clearance:site.clearance,radius:site.radius}))};
+        sites:trackEnvironment.sites.map(site=>({kind:site.kind,layer:site.layer,distance:site.distance,clearance:site.clearance,radius:site.radius}))};
     },
     trackGeometry(){
       const mesh=trackWorld.getObjectByName('track-road'),points=mesh.geometry.getAttribute('position'),indices=mesh.geometry.index;
