@@ -45,3 +45,37 @@ export const TRACK_THEMES: Readonly<Record<TrackThemeId, TrackThemeDefinition>> 
   highland:{sky:0x7893a0,fog:0x849eaa,ground:0x52604f,edgeA:0xffb367,edgeB:0x66e2ef,rail:0x687873,prop:'mountain',accent:0xffb367},
   expressway:{sky:0x080f22,fog:0x15223a,ground:0x111a26,edgeA:0x47dcff,edgeB:0xff4b9b,rail:0x526981,prop:'sky',accent:0x47dcff}
 };
+
+export interface TrackSceneryProfile {
+  readonly landmark: string;
+  readonly at: number;
+  readonly side: -1 | 1;
+  readonly support: 'city' | 'coastal' | 'desert' | 'alpine' | 'jungle' | 'works' | 'country' | 'ruins';
+  readonly base: number;
+  readonly trim: number;
+  readonly standRoof: boolean;
+}
+
+/** Landmark sites follow a theme's rhythm and leave the busy start and finish approaches open. */
+export const TRACK_SCENERY: Readonly<Record<TrackThemeId, TrackSceneryProfile>> = {
+  city:         { landmark: 'Neon exchange',       at: .20, side: -1, support: 'city',    base: 0x25334c, trim: 0x496489, standRoof: true },
+  coast:        { landmark: 'Lighthouse pier',     at: .39, side:  1, support: 'coastal', base: 0xf0ddbc, trim: 0x3b7a87, standRoof: false },
+  desert:       { landmark: 'Sandstone needles',   at: .27, side:  1, support: 'desert',  base: 0xb37344, trim: 0xe7ae6a, standRoof: false },
+  snow:         { landmark: 'Ski station',         at: .31, side: -1, support: 'alpine',  base: 0x6c493c, trim: 0xe7f5ff, standRoof: true },
+  jungle:       { landmark: 'Rainforest cascade',  at: .44, side: -1, support: 'jungle',  base: 0x345138, trim: 0x588b44, standRoof: false },
+  volcano:      { landmark: 'Volcanic vent',       at: .25, side:  1, support: 'works',   base: 0x392c35, trim: 0x664537, standRoof: false },
+  airport:      { landmark: 'Control tower',       at: .19, side:  1, support: 'works',   base: 0x617382, trim: 0xcbd8dc, standRoof: true },
+  harbor:       { landmark: 'Container terminal',  at: .29, side: -1, support: 'works',   base: 0x4b626e, trim: 0xc98845, standRoof: true },
+  forest:       { landmark: 'Fire lookout',        at: .42, side:  1, support: 'alpine',  base: 0x5c4533, trim: 0x8eaa70, standRoof: false },
+  industrial:   { landmark: 'Refinery',            at: .33, side:  1, support: 'works',   base: 0x4b515a, trim: 0xb67b4b, standRoof: true },
+  skyway:       { landmark: 'Sky observatory',     at: .23, side: -1, support: 'city',    base: 0x455d8a, trim: 0x8d9fc9, standRoof: true },
+  countryside:  { landmark: 'Windmill farm',       at: .37, side: -1, support: 'country', base: 0xa26141, trim: 0xf2dfab, standRoof: false },
+  raincity:     { landmark: 'Market arcade',        at: .16, side:  1, support: 'city',    base: 0x384959, trim: 0x74619b, standRoof: true },
+  glacier:      { landmark: 'Glacial moraine',      at: .35, side:  1, support: 'alpine',  base: 0x83abc5, trim: 0xc9f4fa, standRoof: false },
+  cliffs:       { landmark: 'Clifftop viaduct',     at: .29, side: -1, support: 'coastal', base: 0x817567, trim: 0xd8c1a0, standRoof: false },
+  ruins:        { landmark: 'Temple terrace',      at: .40, side:  1, support: 'ruins',   base: 0xbd9a65, trim: 0xe6c487, standRoof: false },
+  desertnight:  { landmark: 'Desert observatory',  at: .38, side: -1, support: 'desert',  base: 0x65566d, trim: 0xba9469, standRoof: false },
+  resort:       { landmark: 'Beach pavilion',      at: .23, side:  1, support: 'coastal', base: 0xeacda1, trim: 0x398b83, standRoof: false },
+  highland:     { landmark: 'Spillway and gates',  at: .32, side: -1, support: 'works',   base: 0x859492, trim: 0xd1c8a5, standRoof: true },
+  expressway:   { landmark: 'Service interchange', at: .24, side:  1, support: 'city',    base: 0x343d55, trim: 0x60748c, standRoof: true },
+};
