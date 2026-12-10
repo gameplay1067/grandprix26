@@ -210,6 +210,48 @@ check('2.2.3a user-facing name is GRANDPRIX 26; storage keys unchanged', () => {
 
 // ---------- 2.2.4 rally realism / speed drift / GP road / secret coin producer ----------
 const gameModule = path => import(new URL(`../public/game/${path}`, import.meta.url).href);
+const { distanceToTrack } = await gameModule('tracks/TrackManager.js');
+const { TRACKS, TRACK_THEMES, TRACK_SCENERY } = await gameModule('tracks/TrackData.js');
+const { buildTrackScenery } = await gameModule('rendering/Renderer.js');
+check('Scenery distances use closed road segments, not just samples', () => {
+  const road = [{x:0,z:0},{x:10,z:0},{x:10,z:10},{x:0,z:10}];
+  assert.equal(distanceToTrack({x:5,z:-2},road),2);
+  assert.equal(distanceToTrack({x:-3,z:5},road),3);
+  assert.equal(distanceToTrack({x:5,z:0},road),0);
+});
+check('All twenty scenery profiles reserve a landmark, grandstands, props and swept animation clearance', () => {
+  const length = 5400, radius = length / (Math.PI * 2);
+  const frameAt = distance => {
+    const t = distance / radius;
+    return {p:new THREE.Vector3(radius*Math.cos(t),Math.sin(t)*9,radius*Math.sin(t)),
+      tangent:new THREE.Vector3(-Math.sin(t),0,Math.cos(t)),right:new THREE.Vector3(-Math.cos(t),0,-Math.sin(t))};
+  };
+  const centerline = Array.from({length:640},(_,i)=>frameAt(length*i/640).p);
+  assert.equal(new Set(Object.values(TRACK_SCENERY).map(profile=>profile.landmark)).size,20);
+  for (const {theme:themeId} of TRACKS) {
+    const scene = buildTrackScenery(THREE,{themeId,theme:TRACK_THEMES[themeId],length,
+      roadWidth:28.6,groundY:-14,centerline,frameAt});
+    const initial = scene.audit();
+    assert.deepEqual(initial.counts,{landmark:1,grandstand:2,roadside:6,background:9},themeId);
+    assert.equal(initial.escaped,0,themeId);
+    assert.ok(initial.minClearance >= 28.6/2+35,themeId);
+    assert.ok(scene.metrics.parts>=160 && scene.metrics.animatedParts>=10 && scene.metrics.batches<=14,themeId);
+    assert.ok(scene.metrics.triangles<14000,themeId);
+    const moving = scene.root.children.find(mesh=>mesh.name.endsWith('-moving'));
+    const previous = [...moving.instanceMatrix.array];
+    for (let i=0;i<12;i++) {
+      scene.update(.217);
+      assert.equal(scene.audit().escaped,0,themeId);
+    }
+    assert.notDeepEqual([...moving.instanceMatrix.array],previous,themeId);
+    const geometries=new Set(),materials=new Set();
+    for (const mesh of scene.root.children) {
+      mesh.dispose();
+      geometries.add(mesh.geometry);materials.add(mesh.material);
+    }
+    for (const resource of [...geometries,...materials]) resource.dispose();
+  }
+});
 const drift = await gameModule('physics/DriftSystem.js');
 const secret = await gameModule('systems/SecretCoinProducer.js');
 const config = await gameModule('core/GameConfig.js');

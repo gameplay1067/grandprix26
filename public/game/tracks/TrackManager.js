@@ -23,4 +23,17 @@ export function clampTrackIndex(index, trackCount) {
         throw new RangeError('trackCount must be positive');
     return Math.max(0, Math.min(trackCount - 1, Math.trunc(Number.isFinite(index) ? index : 0)));
 }
+/** Measure past the nearest segment, including the closing seam of the circuit. */
+export function distanceToTrack(point, centerline) {
+    let closest = Infinity;
+    for (let i = 0; i < centerline.length; i++) {
+        const start = centerline[i], end = centerline[(i + 1) % centerline.length];
+        const dx = end.x - start.x, dz = end.z - start.z;
+        const px = point.x - start.x, pz = point.z - start.z;
+        const lengthSq = dx * dx + dz * dz;
+        const t = lengthSq > 0 ? Math.max(0, Math.min(1, (px * dx + pz * dz) / lengthSq)) : 0;
+        closest = Math.min(closest, (px - t * dx) ** 2 + (pz - t * dz) ** 2);
+    }
+    return Math.sqrt(closest);
+}
 //# sourceMappingURL=TrackManager.js.map

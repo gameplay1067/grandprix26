@@ -7,9 +7,9 @@ import { InputManager } from '../input/InputManager.js';
 import { resolveVehicleInput } from '../vehicles/VehicleController.js';
 import { getGameElement } from '../types/GameDom.js';
 import { clamp, lerp, smoothStep01 } from '../utils/math.js';
-import { getRendererPixelRatio } from '../rendering/Renderer.js';
+import { buildTrackScenery, getRendererPixelRatio } from '../rendering/Renderer.js';
 import { getCameraFollowProfile } from '../rendering/Camera.js';
-import { pickUniqueTrackIndices, clampTrackIndex } from '../tracks/TrackManager.js';
+import { pickUniqueTrackIndices, clampTrackIndex, distanceToTrack } from '../tracks/TrackManager.js';
 import { getVehicleAtIndex, getVehicleIndexById } from '../vehicles/CarManager.js';
 import { TRACKS, TRACK_THEMES } from '../tracks/TrackData.js';
 import { buildRallyKit, rallyArchetypeFor, rallyTrackHalfWidth, mergeStaticChildren } from '../vehicles/RallyKit.js';
@@ -98,7 +98,7 @@ let groundMaterial=null,groundWater=null,stageVisualBlend=null;
 const WORLD_UP=new THREE.Vector3(0,1,0);
 let trackWorld=new THREE.Group();scene.add(trackWorld);
 const fadingTrackSceneries=[];
-let trackSceneryLayer=null;
+let trackSceneryLayer=null,trackEnvironment=null;
 const dummy=new THREE.Object3D();
 function trackBestKey(index=selectedTrackIndex){return `ur_best_track_${index}`}
 function createTrackCurve(points,smoothed=false,arcLengthDivisions=16000){
@@ -167,7 +167,8 @@ function collectTrackResources(group){
   return {geometries,materials};
 }
 function disposeTrackGroup(group){
-  const {geometries,materials}=collectTrackResources(group);scene.remove(group);
+  const {geometries,materials}=collectTrackResources(group);group.removeFromParent();
+  group.traverse(node=>{if(node.isInstancedMesh)node.dispose()});
   for(const geometry of geometries)geometry.dispose();for(const material of materials){if(material.userData?.disposeMap&&material.map)material.map.dispose();material.dispose();}group.clear();
 }
 function setSceneryFade(group,direction,duration){
@@ -204,7 +205,7 @@ function clearTrackWorld({crossFade=false}={}){
   // Road, kerbs and guardrails are replaced immediately. Their geometry is
   // aligned at the seam, so fading them would make the road itself disappear.
   disposeTrackGroup(oldWorld);
-  trackWorld=new THREE.Group();scene.add(trackWorld);trackSceneryLayer=null;
+  trackWorld=new THREE.Group();scene.add(trackWorld);trackSceneryLayer=null;trackEnvironment=null;
 }
 function fadeInTrackScenery(duration=8.2){setSceneryFade(trackSceneryLayer,1,duration)}
 function updateFadingTrackWorlds(dt){
@@ -380,8 +381,19 @@ function buildTrackWorld(index=selectedTrackIndex,placement=null,blendFrom=null,
   trackSceneryLayer=new THREE.Group();trackSceneryLayer.name='track-scenery';trackWorld.add(trackSceneryLayer);trackWorld.userData.sceneryLayer=trackSceneryLayer;
   // Test the full horizontal footprint of large scenery against every section of this road.
   const roadSafetySamples=[];for(let j=0;j<3200;j++)roadSafetySamples.push(trackCurve.getPointAt(j/3200));
+  // An outgoing decorative group must never occupy the next route's corridor.
+  // Give the expansion its own world lifetime, then fade only the new group in.
+  trackEnvironment=buildTrackScenery(THREE,{themeId:selectedTrack.theme,theme,length:trackLength,roadWidth:ROAD_WIDTH,
+    groundY:trackGroundY,centerline:roadSafetySamples,frameAt:trackFrameAt});
+  trackWorld.add(trackEnvironment.root);
+  const vista=trackEnvironment.sites.find(site=>site.kind==='landmark');
+  const vistaApproach=vista?[trackFrameAt(vista.distance-185).p,vista.center]:null;
+
   function roadSiteClear(pos,footprint,margin=28){
     // Keep the full prop footprint outside the road, rail, body envelope and a small recovery buffer.
+    if(trackEnvironment.sites.some(site=>Math.hypot(pos.x-site.center.x,pos.z-site.center.z)<site.radius+footprint+4))return false;
+    // Keep the approach to the new skyline or landscape visible through the older scenery.
+    if(vistaApproach&&distanceToTrack(pos,vistaApproach)<footprint+18)return false;
     const required=footprint+ROAD_WIDTH*.5+2.9+margin,requiredSq=required*required;
     for(const p of roadSafetySamples){const dx=pos.x-p.x,dz=pos.z-p.z;if(dx*dx+dz*dz<requiredSq)return false;}
     return true;
@@ -555,7 +567,7 @@ function buildTrackWorld(index=selectedTrackIndex,placement=null,blendFrom=null,
   // A handful of biome-specific route markers make corners easier to read.
   const markerCount=selectedTrack.type==='drift'?34:22,markerGeo=new THREE.BoxGeometry(.28,3.2,.28),markerMat=new THREE.MeshStandardMaterial({color:theme.edgeB,emissive:theme.edgeB,emissiveIntensity:1.1});const markers=new THREE.InstancedMesh(markerGeo,markerMat,markerCount);
   for(let i=0;i<markerCount;i++){const f=trackFrameAt((i+.4)*trackLength/markerCount),side=i%2===0?-1:1,pos=f.p.clone().addScaledVector(f.right,side*(ROAD_WIDTH/2+2.8));dummy.position.set(pos.x,f.p.y+1.6,pos.z);dummy.rotation.set(0,Math.atan2(-f.tangent.x,-f.tangent.z),0);dummy.updateMatrix();markers.setMatrixAt(i,dummy.matrix)}markers.instanceMatrix.needsUpdate=true;trackSceneryLayer.add(markers);
-  if(blendFrom)fadeInTrackScenery(8.2);
+  if(blendFrom){fadeInTrackScenery(8.2);setSceneryFade(trackEnvironment.root,1,2.1);}
 }
 buildTrackWorld(selectedTrackIndex);
 function trackMiniPath(trackIndex){
@@ -2273,6 +2285,7 @@ function animate(now){
   if(gameState!=='paused')updateTrackNotice(frameDt);
   updateSkipButton();
   updateStageVisualBlend(frameDt);
+  if(gameState!=='paused'&&effectsEnabled)trackEnvironment?.update(frameDt);
   if(toastTimer>0){toastTimer-=frameDt;if(toastTimer<=0)$('toast').classList.remove('show')}
   renderer.render(scene,camera);
   updatePerformanceOverlay(now,rawFrameMs);
@@ -2302,6 +2315,12 @@ if(new URLSearchParams(location.search).get('qa')==='1'){
       vehicleYaw=trackYawAt(distance);vehicleYawRate=0;steerInput=0;playerDriftSlip=0;
     },
     player(){return {distance:distanceAlong,speed:reversing?-speed:speed,yaw:vehicleYaw,yawRate:vehicleYawRate};},
+    environment(){
+      let layers=0;
+      scene.traverse(node=>{if(node.name==='track-environment')layers++});
+      return {...trackEnvironment.metrics,...trackEnvironment.audit(),layers,
+        sites:trackEnvironment.sites.map(site=>({kind:site.kind,distance:site.distance,clearance:site.clearance,radius:site.radius}))};
+    },
     trackGeometry(){
       const mesh=trackWorld.getObjectByName('track-road'),points=mesh.geometry.getAttribute('position'),indices=mesh.geometry.index;
       let minTriangle=Infinity,minClearance=Infinity,minWidth=Infinity,maxWidth=0,minRadius=Infinity,maxGrade=0;
