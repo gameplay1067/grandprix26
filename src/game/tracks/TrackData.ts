@@ -79,3 +79,44 @@ export const TRACK_SCENERY: Readonly<Record<TrackThemeId, TrackSceneryProfile>> 
   highland:     { landmark: 'Spillway and gates',  at: .32, side: -1, support: 'works',   base: 0x859492, trim: 0xd1c8a5, standRoof: true },
   expressway:   { landmark: 'Service interchange', at: .24, side:  1, support: 'city',    base: 0x343d55, trim: 0x60748c, standRoof: true },
 };
+
+export type RoadsideStyle = 'shops' | 'promenade' | 'scrub' | 'winter' | 'trail' | 'service' | 'farm' | 'heritage';
+export type DistrictStyle = 'blocks' | 'marina' | 'arches' | 'lodge' | 'gardens' | 'geothermal' | 'airfield'
+  | 'freight' | 'lumber' | 'power' | 'transit' | 'village' | 'market' | 'icefield' | 'headland'
+  | 'temple' | 'observatory' | 'hotel' | 'reservoir' | 'motorcourt';
+export type HorizonStyle = 'metropolis' | 'islands' | 'mesas' | 'snowcaps' | 'canopy' | 'caldera' | 'lowlands'
+  | 'harbor' | 'ridges' | 'plants' | 'arcology' | 'fields' | 'downtown' | 'glacier' | 'bluffs'
+  | 'pillars' | 'dunes' | 'lagoon' | 'basin' | 'corridor';
+export type VenueStyle = 'canopy' | 'terrace' | 'timber' | 'paddock';
+
+export interface TrackWorldProfile {
+  readonly roadside: readonly [RoadsideStyle, RoadsideStyle];
+  readonly districts: readonly [DistrictStyle, DistrictStyle, DistrictStyle];
+  readonly horizon: HorizonStyle;
+  readonly venue: VenueStyle;
+  /** Approximate frontage interval in metres; the circuit length determines how many plots fit. */
+  readonly frontage: number;
+}
+
+export const TRACK_WORLDS: Readonly<Record<TrackThemeId, TrackWorldProfile>> = {
+  city: {roadside:['shops','service'], districts:['blocks','market','transit'], horizon:'metropolis', venue:'canopy', frontage:80},
+  coast: {roadside:['promenade','shops'], districts:['marina','hotel','headland'], horizon:'islands', venue:'terrace', frontage:94},
+  desert: {roadside:['scrub','heritage'], districts:['arches','motorcourt','observatory'], horizon:'mesas', venue:'terrace', frontage:112},
+  snow: {roadside:['winter','trail'], districts:['lodge','village','icefield'], horizon:'snowcaps', venue:'timber', frontage:94},
+  jungle: {roadside:['trail','heritage'], districts:['gardens','lumber','temple'], horizon:'canopy', venue:'timber', frontage:83},
+  volcano: {roadside:['scrub','service'], districts:['geothermal','power','arches'], horizon:'caldera', venue:'paddock', frontage:108},
+  airport: {roadside:['service','shops'], districts:['airfield','freight','motorcourt'], horizon:'lowlands', venue:'paddock', frontage:101},
+  harbor: {roadside:['service','promenade'], districts:['freight','marina','power'], horizon:'harbor', venue:'paddock', frontage:85},
+  forest: {roadside:['trail','farm'], districts:['lumber','lodge','gardens'], horizon:'ridges', venue:'timber', frontage:95},
+  industrial: {roadside:['service','service'], districts:['power','freight','geothermal'], horizon:'plants', venue:'paddock', frontage:91},
+  skyway: {roadside:['shops','promenade'], districts:['transit','blocks','observatory'], horizon:'arcology', venue:'canopy', frontage:87},
+  countryside: {roadside:['farm','trail'], districts:['village','lumber','motorcourt'], horizon:'fields', venue:'timber', frontage:103},
+  raincity: {roadside:['shops','shops'], districts:['market','blocks','hotel'], horizon:'downtown', venue:'canopy', frontage:77},
+  glacier: {roadside:['winter','scrub'], districts:['icefield','lodge','reservoir'], horizon:'glacier', venue:'terrace', frontage:107},
+  cliffs: {roadside:['promenade','heritage'], districts:['headland','marina','arches'], horizon:'bluffs', venue:'terrace', frontage:106},
+  ruins: {roadside:['heritage','scrub'], districts:['temple','village','arches'], horizon:'pillars', venue:'terrace', frontage:100},
+  desertnight: {roadside:['scrub','service'], districts:['observatory','motorcourt','power'], horizon:'dunes', venue:'paddock', frontage:102},
+  resort: {roadside:['promenade','shops'], districts:['hotel','gardens','marina'], horizon:'lagoon', venue:'canopy', frontage:86},
+  highland: {roadside:['service','trail'], districts:['reservoir','power','lodge'], horizon:'basin', venue:'timber', frontage:101},
+  expressway: {roadside:['service','shops'], districts:['motorcourt','transit','freight'], horizon:'corridor', venue:'canopy', frontage:90},
+};
