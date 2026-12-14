@@ -210,14 +210,61 @@ check('2.2.3a user-facing name is GRANDPRIX 26; storage keys unchanged', () => {
 
 // ---------- 2.2.4 rally realism / speed drift / GP road / secret coin producer ----------
 const gameModule = path => import(new URL(`../public/game/${path}`, import.meta.url).href);
-const { distanceToTrack } = await gameModule('tracks/TrackManager.js');
+const { distanceToTrack, indexRoadSpace } = await gameModule('tracks/TrackManager.js');
 const { TRACKS, TRACK_THEMES, TRACK_SCENERY, TRACK_WORLDS } = await gameModule('tracks/TrackData.js');
-const { buildTrackScenery } = await gameModule('rendering/Renderer.js');
+const { buildTrackScenery, buildRoadInfrastructure } = await gameModule('rendering/Renderer.js');
 check('Scenery distances use closed road segments, not just samples', () => {
   const road = [{x:0,z:0},{x:10,z:0},{x:10,z:10},{x:0,z:10}];
   assert.equal(distanceToTrack({x:5,z:-2},road),2);
   assert.equal(distanceToTrack({x:-3,z:5},road),3);
   assert.equal(distanceToTrack({x:5,z:0},road),0);
+});
+check('Crossing road layers keep their own swept vehicle and camera space', () => {
+  const points = [
+    {x:-90,y:0,z:0},{x:90,y:0,z:0},{x:90,y:25,z:-90},
+    {x:0,y:25,z:-90},{x:0,y:25,z:90},{x:-90,y:0,z:90},
+  ];
+  const road = indexRoadSpace(points, 660, 28.6);
+  assert.equal(road.crossings.length, 1);
+  assert.equal(road.crossings[0].separation, 25);
+  assert.ok(road.clearance({x:0,z:0},3,-2,24) < 0, 'a pier would block the lower lane');
+  assert.ok(road.clearance({x:0,z:0},3,23,24.5) >= 0, 'the upper slab clears the lower lane');
+  assert.ok(road.clearance({x:8,z:0},2,26,31) < 0, 'upper-lane furniture would block racers');
+  assert.ok(road.clearance({x:30,z:24},2,0,25) >= 0);
+});
+check('Each road theme builds grounded supports, markings and bounded lighting from the actual road', () => {
+  const length=5400, radius=length/(Math.PI*2);
+  const frameAt=distance=>{
+    const t=distance/radius, height=14+8*Math.sin(t);
+    return {p:new THREE.Vector3(radius*Math.cos(t),height,radius*Math.sin(t)),
+      tangent:new THREE.Vector3(-Math.sin(t),0,Math.cos(t)),right:new THREE.Vector3(-Math.cos(t),0,-Math.sin(t))};
+  };
+  const road=Array.from({length:900},(_,i)=>frameAt(i*length/900));
+  for(const {theme:themeId} of TRACKS){
+    const infrastructure=buildRoadInfrastructure(THREE,{themeId,theme:TRACK_THEMES[themeId],roadWidth:28.6,
+      groundY:0,length,road,frameAt});
+    const {metrics,root}=infrastructure;
+    assert.equal(metrics.deckConflicts,0,themeId);
+    assert.ok(metrics.span<110 && metrics.supportLocations>80,themeId);
+    assert.ok(metrics.partCounts.bridgeDetails>0 && metrics.partCounts.roadside>800 && metrics.partCounts.signs>=22,themeId);
+    assert.ok(['coast','snow','forest','glacier','cliffs','highland'].includes(themeId)===!!metrics.tunnelDistance,themeId);
+    const installed=root.children.reduce((sum,mesh)=>sum+(mesh.isInstancedMesh?mesh.instanceMatrix.count:0),0);
+    assert.ok(metrics.visibleParts<installed,themeId);
+    infrastructure.update(0,false,frameAt(length*.5).p);
+    assert.ok(metrics.visibleParts>0 && metrics.visibleParts<installed,themeId);
+    const lamp=root.getObjectByName('road-light').material;
+    const intensity=lamp.emissiveIntensity;
+    infrastructure.update(.5,true);
+    assert.notEqual(lamp.emissiveIntensity,intensity,themeId);
+    infrastructure.update(.5,false);
+    assert.equal(lamp.emissiveIntensity,intensity,themeId);
+    const geometries=new Set(),materials=new Set();
+    for(const mesh of root.children){
+      if(mesh.isInstancedMesh)mesh.dispose();
+      geometries.add(mesh.geometry);materials.add(mesh.material);
+    }
+    for(const resource of [...geometries,...materials])resource.dispose();
+  }
 });
 check('All twenty worlds retain classic sites and reserve layered scenery over the full circuit', () => {
   const length = 5400, radius = length / (Math.PI * 2);

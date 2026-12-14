@@ -120,3 +120,39 @@ export const TRACK_WORLDS: Readonly<Record<TrackThemeId, TrackWorldProfile>> = {
   highland: {roadside:['service','trail'], districts:['reservoir','power','lodge'], horizon:'basin', venue:'timber', frontage:101},
   expressway: {roadside:['service','shops'], districts:['motorcourt','transit','freight'], horizon:'corridor', venue:'canopy', frontage:90},
 };
+
+type BridgeStyle = 'girder' | 'stay' | 'arch' | 'trestle' | 'truss' | 'buttress';
+
+export interface RoadProfile {
+  readonly bridge: BridgeStyle;
+  readonly span: number;
+  readonly concrete: number;
+  readonly steel: number;
+  readonly route: string;
+  readonly lights: number;
+  readonly tunnel?: readonly [fraction: number, length: number];
+  readonly interchange?: readonly [fraction: number, side: -1 | 1, width: number];
+}
+
+export const TRACK_ROADS: Readonly<Record<TrackThemeId, RoadProfile>> = {
+  city:         {bridge:'girder', span:42, concrete:0x5b687d, steel:0x354d69, route:'M-26 METRO',     lights:76, interchange:[.47,1,1.12]},
+  coast:        {bridge:'stay', span:62, concrete:0xd4d5be, steel:0x4d8297, route:'C-01 SEAFRONT',   lights:114, tunnel:[.67,94]},
+  desert:       {bridge:'arch', span:42, concrete:0xae7754, steel:0x744531, route:'D-08 CANYON',     lights:137},
+  snow:         {bridge:'truss', span:44, concrete:0xa9bec6, steel:0x426787, route:'A-12 SNOW PASS',  lights:105, tunnel:[.56,108]},
+  jungle:       {bridge:'trestle', span:32, concrete:0x625b43, steel:0x67583c, route:'J-07 CANOPY',   lights:131},
+  volcano:      {bridge:'truss', span:46, concrete:0x674e49, steel:0x58434a, route:'V-06 CALDERA',    lights:89},
+  airport:      {bridge:'girder', span:55, concrete:0xb7bdc2, steel:0x626e75, route:'A-04 AIRPORT',   lights:119},
+  harbor:       {bridge:'truss', span:51, concrete:0x7d8f95, steel:0x377387, route:'H-09 FREIGHT',    lights:98},
+  forest:       {bridge:'trestle', span:36, concrete:0x686849, steel:0x6d523b, route:'F-03 LOOKOUT',  lights:123, tunnel:[.56,100]},
+  industrial:   {bridge:'truss', span:46, concrete:0x777c83, steel:0x6a5149, route:'I-11 REFINERY',   lights:87},
+  skyway:       {bridge:'stay', span:54, concrete:0x6688ab, steel:0x405974, route:'S-02 SKYWAY',      lights:71, interchange:[.48,1,1.12]},
+  countryside:  {bridge:'trestle', span:30, concrete:0x95846e, steel:0x846043, route:'R-05 MEADOW',   lights:152},
+  raincity:     {bridge:'girder', span:39, concrete:0x696478, steel:0x4b5474, route:'R-14 MARKET',    lights:67},
+  glacier:      {bridge:'truss', span:43, concrete:0xa8cedd, steel:0x4b7b94, route:'G-18 ICE PASS',   lights:97, tunnel:[.56,128]},
+  cliffs:       {bridge:'buttress', span:41, concrete:0x929084, steel:0x506778, route:'C-15 CLIFF',  lights:111, tunnel:[.56,98]},
+  ruins:        {bridge:'arch', span:37, concrete:0x9c8467, steel:0x71634e, route:'A-16 TEMPLE',      lights:145},
+  desertnight:  {bridge:'arch', span:51, concrete:0x8d6a61, steel:0x66556e, route:'D-17 DUNES',       lights:94},
+  resort:       {bridge:'stay', span:57, concrete:0xe9d0aa, steel:0x53968d, route:'T-10 LAGOON',      lights:126},
+  highland:     {bridge:'buttress', span:47, concrete:0x859998, steel:0x4d676e, route:'H-19 SPILLWAY',lights:107, tunnel:[.56,112]},
+  expressway:   {bridge:'girder', span:49, concrete:0x526781, steel:0x3f586e, route:'M-20 EXPRESS',   lights:73, interchange:[.44,1,1.12]},
+};
