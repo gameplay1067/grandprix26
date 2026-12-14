@@ -36,4 +36,139 @@ export function distanceToTrack(point, centerline) {
     }
     return Math.sqrt(closest);
 }
+/** Replace one stretch of the circuit with a continuous flyover ramp.
+ * Both visits use the same distance-ordered route, with separate heights at the crossing. */
+export function insertInterchange(THREE, base, [fraction, side, scale]) {
+    const length = base.getLength();
+    const anchor = length * fraction;
+    const frame = (distance) => base.getPointAt(distance / length);
+    const center = frame(anchor);
+    const forward = base.getTangentAt(fraction).setY(0).normalize();
+    const across = new THREE.Vector3(-forward.z, 0, forward.x).multiplyScalar(side);
+    const begin = anchor + 114 * scale, end = anchor + 540 * scale;
+    const entry = frame(begin), exit = frame(end);
+    const enterDirection = base.getTangentAt(begin / length).setY(0).normalize();
+    const exitDirection = base.getTangentAt(end / length).setY(0).normalize();
+    const entrySide = new THREE.Vector3(-enterDirection.z, 0, enterDirection.x).multiplyScalar(side);
+    const points = [
+        entry.clone().addScaledVector(enterDirection, -80),
+        entry,
+        entry.clone().addScaledVector(enterDirection, 100 * scale),
+        entry.clone().addScaledVector(enterDirection, 152 * scale).addScaledVector(entrySide, 83 * scale),
+        center.clone().addScaledVector(forward, 176 * scale).addScaledVector(across, 193 * scale),
+        center.clone().addScaledVector(forward, 42 * scale).addScaledVector(across, 163 * scale),
+        center.clone(),
+        center.clone().addScaledVector(forward, 43 * scale).addScaledVector(across, -151 * scale),
+        center.clone().addScaledVector(forward, 205 * scale).addScaledVector(across, -196 * scale),
+        exit.clone().addScaledVector(exitDirection, -138 * scale),
+        exit,
+        exit.clone().addScaledVector(exitDirection, 80),
+    ];
+    const flatPoints = points.map(point => point.clone().setY(0));
+    const guide = new THREE.CatmullRomCurve3(flatPoints, false, 'centripetal');
+    const stepsPerGuideSpan = 400;
+    guide.arcLengthDivisions = (points.length - 1) * stepsPerGuideSpan;
+    const sums = guide.getLengths();
+    const guideLength = guide.getLength();
+    const at = (control) => sums[control * stepsPerGuideSpan];
+    const lift = 31;
+    const slope = (distance) => {
+        const tangent = base.getTangentAt(distance / length);
+        return tangent.y / Math.hypot(tangent.x, tangent.z);
+    };
+    const interpolate = (y0, y1, grade0, grade1, t) => y0 + (y1 - y0) * t * t * (3 - 2 * t) + t * (1 - t) * ((1 - t) * grade0 - t * grade1);
+    const rise = at(6) - at(1), descent = at(10) - at(6);
+    const upper = center.y + lift;
+    const controls = [];
+    const pushBase = (start, finish) => {
+        const count = Math.ceil((finish - start) / 3.75);
+        for (let i = 0; i < count; i++)
+            controls.push(frame(start + (finish - start) * i / count));
+    };
+    pushBase(0, begin);
+    const count = Math.ceil((rise + descent) / 3.75);
+    for (let i = 0; i < count; i++) {
+        const d = (rise + descent) * i / count;
+        const point = guide.getPointAt((at(1) + d) / guideLength);
+        point.y = d <= rise
+            ? interpolate(entry.y, upper, slope(begin) * rise, 0, d / rise)
+            : interpolate(upper, exit.y, 0, slope(end) * descent, (d - rise) / descent);
+        controls.push(point);
+    }
+    pushBase(end, length);
+    return controls;
+}
+/** Index the actual closed road, so a support is tested against both decks at a crossing. */
+export function indexRoadSpace(points, length, roadWidth) {
+    const cellSize = 48;
+    const step = length / points.length;
+    const half = roadWidth / 2;
+    const cells = new Map();
+    const crossings = [];
+    const uniqueCrossings = new Set();
+    function cellKeys(x0, z0, x1, z1) {
+        const keys = [];
+        for (let x = Math.floor(x0 / cellSize); x <= Math.floor(x1 / cellSize); x++) {
+            for (let z = Math.floor(z0 / cellSize); z <= Math.floor(z1 / cellSize); z++)
+                keys.push(`${x},${z}`);
+        }
+        return keys;
+    }
+    for (const [index, start] of points.entries()) {
+        const end = points[(index + 1) % points.length];
+        const extent = [Math.min(start.x, end.x), Math.min(start.z, end.z), Math.max(start.x, end.x), Math.max(start.z, end.z)];
+        const segment = { start, end, index };
+        const compared = new Set();
+        for (const key of cellKeys(...extent)) {
+            const cell = cells.get(key) ?? [];
+            for (const other of cell) {
+                if (compared.has(other.index))
+                    continue;
+                compared.add(other.index);
+                const delta = index - other.index;
+                if (Math.min(delta, points.length - delta) * step < 55)
+                    continue;
+                const a = other.start, b = other.end;
+                const dx = end.x - start.x, dz = end.z - start.z, ex = b.x - a.x, ez = b.z - a.z;
+                const det = dx * ez - dz * ex;
+                if (Math.abs(det) < 1e-8)
+                    continue;
+                const x = a.x - start.x, z = a.z - start.z;
+                const t = (x * ez - z * ex) / det, u = (x * dz - z * dx) / det;
+                if (t < 0 || t >= 1 || u < 0 || u >= 1)
+                    continue;
+                const current = (index + t) * step, earlier = (other.index + u) * step;
+                const height = start.y + (end.y - start.y) * t - a.y - (b.y - a.y) * u;
+                const pair = `${Math.round(current / 4)},${Math.round(earlier / 4)}`;
+                if (uniqueCrossings.has(pair))
+                    continue;
+                uniqueCrossings.add(pair);
+                crossings.push({ lower: height >= 0 ? earlier : current, upper: height >= 0 ? current : earlier, separation: Math.abs(height) });
+            }
+            cell.push(segment);
+            cells.set(key, cell);
+        }
+    }
+    function clearance(point, radius, bottom, top, ignoreAlong) {
+        // The protected volume includes the roadway, barriers, car body and the tallest chase camera.
+        const reach = radius + half + 2.1;
+        let nearest = Infinity;
+        for (const key of cellKeys(point.x - reach, point.z - reach, point.x + reach, point.z + reach)) {
+            for (const { start, end, index } of cells.get(key) ?? []) {
+                const delta = ignoreAlong === undefined ? Infinity : Math.abs(((ignoreAlong % length + length) % length) - index * step);
+                if (Math.min(delta, Math.abs(length - delta)) < 45)
+                    continue;
+                if (top < Math.min(start.y, end.y) - .36 || bottom > Math.max(start.y, end.y) + 10.5)
+                    continue;
+                const dx = end.x - start.x, dz = end.z - start.z;
+                const x = point.x - start.x, z = point.z - start.z;
+                const squared = dx * dx + dz * dz;
+                const t = squared > 0 ? Math.max(0, Math.min(1, (x * dx + z * dz) / squared)) : 0;
+                nearest = Math.min(nearest, Math.hypot(x - dx * t, z - dz * t) - reach);
+            }
+        }
+        return nearest;
+    }
+    return { crossings, clearance };
+}
 //# sourceMappingURL=TrackManager.js.map

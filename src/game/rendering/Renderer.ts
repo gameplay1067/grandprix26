@@ -1,8 +1,8 @@
 import type * as Three from 'three';
-import { TRACK_SCENERY, TRACK_WORLDS } from '../tracks/TrackData.js';
+import { TRACK_SCENERY, TRACK_WORLDS, TRACK_ROADS } from '../tracks/TrackData.js';
 import type { DistrictStyle, HorizonStyle, RoadsideStyle, VenueStyle } from '../tracks/TrackData.js';
 import type { TrackThemeDefinition, TrackThemeId } from '../types/TrackTypes.js';
-import { distanceToTrack } from '../tracks/TrackManager.js';
+import { distanceToTrack, indexRoadSpace } from '../tracks/TrackManager.js';
 
 export type GraphicsQuality = 'low' | 'normal' | 'high';
 
@@ -1015,6 +1015,454 @@ export function buildTrackScenery(THREE: typeof Three, options: SceneryOptions) 
         sites.filter(site => site.layer !== 'original' && Math.floor(site.distance / length * 12) === sector).length);
       return {counts, layerSites:layers, coverage, escaped, visibleParts, visibleTriangles, updated,
         minClearance: Math.min(...sites.map(site => site.clearance))};
+    },
+  };
+}
+
+interface InfrastructureOptions {
+  readonly themeId: TrackThemeId;
+  readonly theme: TrackThemeDefinition;
+  readonly length: number;
+  readonly roadWidth: number;
+  readonly groundY: number;
+  readonly frameAt: (distance: number) => Frame;
+  readonly road: readonly Frame[];
+}
+
+type RoadPartKind = 'structure' | 'steel' | 'reflector' | 'trim' | 'sign' | 'light' | 'light-b' | 'light-c';
+type RoadPart = {from: Three.Vector3; to: Three.Vector3; width: number; depth: number; kind: RoadPartKind; round?: boolean; foundation?: boolean};
+
+export function buildRoadInfrastructure(T: typeof Three, options: InfrastructureOptions) {
+  const {themeId, theme, roadWidth, groundY, length, frameAt, road} = options;
+  const profile = TRACK_ROADS[themeId];
+  const half = roadWidth / 2;
+  const deckWidth = half + 2.0, slab = 1.45;
+  const root = new T.Group();
+  root.name = 'road-infrastructure';
+  const space = indexRoadSpace(road.map(frame => frame.p), length, roadWidth);
+  const wallColor = profile.concrete, steelColor = profile.steel;
+  const material = (color: number) => new T.MeshStandardMaterial({color,roughness:.85,flatShading:true});
+  const plain = material(wallColor), steel = material(steelColor);
+  const materials = new Map<RoadPartKind, Three.Material>([['structure',plain],['steel',steel]]);
+  const boxes = new T.BoxGeometry(1,1,1), cylinders = new T.CylinderGeometry(.42,.5,1,8);
+  const bins = new Map<string, RoadPart[]>();
+  const partCounts = {supports:0, structure:0, bridgeDetails:0, roadside:0, signs:0, tunnelDetails:0};
+  let lowestSoffit = Infinity, highestDeck = 0, deckConflicts = 0, minimumClearance = Infinity;
+  const placedSupports: number[] = [];
+  const wallWidths = [-(half + 4.9), half + 4.9] as const;
+  function world(frame: Frame, lateral: number, above: number) {
+    const pos = frame.p.clone().addScaledVector(frame.right,lateral);
+    pos.y = frame.p.y + above;
+    return pos;
+  }
+  function vertical(f: Frame, lateral: number, from: number, to: number, width: number, depth: number, kind: RoadPartKind, round = false): RoadPart {
+    return {from:world(f,lateral,from),to:world(f,lateral,to),width,depth,kind,round};
+  }
+  function beam(from: Three.Vector3, to: Three.Vector3, width: number, depth: number, kind: RoadPartKind): RoadPart {
+    return {from,to,width,depth,kind};
+  }
+  function fits(part: RoadPart, attachDistance?: number): number {
+    // A sweep of circumscribed cross sections covers the rotated beam and its end faces.
+    const radius = Math.hypot(part.width,part.depth) / 2;
+    const slices = Math.max(1,Math.ceil(Math.hypot(part.to.x - part.from.x,part.to.z - part.from.z) / 3));
+    const probe = new T.Vector3();
+    let margin = Infinity;
+    for (let i = 0; i < slices; i++) {
+      const a = i / slices, b = (i + 1) / slices;
+      probe.copy(part.from).lerp(part.to,(a+b)/2);
+      const ys = [part.from.y + (part.to.y - part.from.y) * a,part.from.y + (part.to.y - part.from.y) * b];
+      const padding = part.depth / 2 * Math.min(1,Math.hypot(part.to.x-part.from.x,part.to.z-part.from.z) /
+        Math.max(.01,part.from.distanceTo(part.to)));
+      const horizontal = Math.hypot(part.to.x-part.from.x,part.to.z-part.from.z) / (2*slices);
+      margin = Math.min(margin,space.clearance(probe,radius + horizontal,Math.min(...ys) - padding,Math.max(...ys) + padding,attachDistance));
+    }
+    return margin;
+  }
+  function addParts(kind: keyof typeof partCounts, parts: RoadPart[], attached?: number): boolean {
+    const clearance = Math.min(...parts.map(part=>fits(part,attached)));
+    if (clearance < 0) return false;
+    minimumClearance = Math.min(minimumClearance,clearance);
+    for (const part of parts) {
+      if(kind==='structure')part.foundation=true;
+      const key = part.kind + (part.round?'.round':'');
+      const group = bins.get(key) ?? [];
+      group.push(part);
+      bins.set(key,group);
+    }
+    partCounts[kind] += parts.length;
+    return true;
+  }
+
+  // The visible slab is swept from the same samples as the asphalt. Its top is
+  // below the existing road markings, and the edges never rely on box overlaps.
+  const deckPositions: number[] = [], deckIndices: number[] = [];
+  for (let i = 0; i <= road.length; i++) {
+    const f = road[i % road.length];
+    for (const [x,y] of [[-deckWidth,-.045],[deckWidth,-.045],[-deckWidth,-slab],[deckWidth,-slab]]) {
+      deckPositions.push(...world(f,x,y).toArray());
+    }
+    highestDeck = Math.max(highestDeck,f.p.y-groundY);
+    if (i === road.length) continue;
+    const next = road[(i + 1) % road.length];
+    const midpoint = f.p.clone().lerp(next.p,.5);
+    const soffit = Math.min(f.p.y,next.p.y)-slab;
+    if (space.clearance(midpoint,deckWidth+f.p.distanceTo(next.p)/2,soffit,Math.max(f.p.y,next.p.y),i*length/road.length)<0) deckConflicts++;
+    const v = i*4, n = v+4;
+    deckIndices.push(v,v+1,n,v+1,n+1,n,v,n,v+2,n,n+2,v+2,v+1,v+3,n+1,v+3,n+3,n+1,v+2,n+2,v+3,v+3,n+2,n+3);
+  }
+  function shell(positions: number[], indices: number[], finish: Three.Material, name: string) {
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position',new T.Float32BufferAttribute(positions,3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new T.Mesh(geo,finish);
+    mesh.name = name;
+    root.add(mesh);
+  }
+  shell(deckPositions,deckIndices,plain,'continuous-bridge-deck');
+
+  const bays = Math.ceil(length / profile.span), span = length / bays;
+  for (let index = 0; index < bays; index++) {
+    const target = (index+.32)*span;
+    for (const shift of [0,span*.22,-span*.22,span*.42,-span*.42]) {
+      const distance = target + shift, f = frameAt(distance);
+      const floor = groundY - f.p.y - .25;
+      const heavy = profile.bridge === 'buttress' || profile.bridge === 'arch';
+      const short = f.p.y-groundY < 8;
+      const cap = beam(world(f,-half*.76,-slab-.43),world(f,half*.76,-slab-.43),short?3.1:2.65,1.22,'structure');
+      const offsets = profile.bridge === 'girder' && !short ? [0] : [-half*.52,half*.52];
+      const supports = offsets.flatMap(x => {
+        const width = heavy ? 3.8 : short ? 1.95 : profile.bridge === 'trestle' ? 1.36 : 2.7;
+        const pole = vertical(f,x,floor,-slab-.28,width,heavy?4.6:2.9,'structure',profile.bridge==='stay');
+        if (profile.bridge==='trestle') pole.from.addScaledVector(f.right,Math.sign(x)*1.8);
+        return [vertical(f,x,floor,floor+.88,width+1.35,heavy?6.1:4.3,'steel'),pole];
+      });
+      if (!addParts('structure',[cap,...supports],distance)) continue;
+      partCounts.supports += offsets.length;
+      placedSupports.push((distance+length)%length);
+
+      if (profile.bridge==='stay' && index%4===1 && f.p.y-groundY>6.8) {
+        for (const side of [-1,1]) {
+          const tower = half+5.15, anchor = half+4.55;
+          const height = themeId==='skyway'?22:18;
+          const towerParts = [vertical(f,side*tower,floor,height,1.65,2.2,'structure',true),
+            vertical(f,side*tower,height,height+.7,1.05,1.05,'light')];
+          for (const direction of [-1,1]) for (const reach of [17,32,50]) {
+            const joint = frameAt(distance+direction*reach);
+            towerParts.push(beam(world(f,side*tower,height-reach*.09),world(joint,side*anchor,.52),.19,.19,'steel'));
+            towerParts.push(beam(world(joint,side*(deckWidth-.25),-1.01),world(joint,side*anchor,-1.01),.27,.62,'steel'));
+          }
+          addParts('bridgeDetails',towerParts);
+        }
+      }
+      if (profile.bridge==='buttress' && !short) {
+        for (const side of [-1,1]) addParts('bridgeDetails',[beam(
+          world(f,side*(half*.55+3.6),floor+.3),world(f,side*half*.84,-slab-.3),1.65,3.05,'structure')]);
+      }
+      break;
+    }
+  }
+  placedSupports.sort((a,b)=>a-b);
+  const maximumSpan = Math.max(...placedSupports.map((distance,i)=>
+    (placedSupports[(i+1)%placedSupports.length]-distance+length)%length));
+
+  for (let index=0; index<placedSupports.length; index++) {
+    const start = placedSupports[index];
+    const width = (placedSupports[(index+1)%placedSupports.length]-start+length)%length;
+    if (width > profile.span * 1.7) continue;
+    const center = frameAt(start+width/2);
+    if (profile.bridge==='arch' && center.p.y-groundY>5.5) {
+      for (const side of [-1,1]) {
+        const arch: RoadPart[] = [];
+        let previous: Three.Vector3 | undefined;
+        for (let i=0;i<=8;i++) {
+          const t=i/8, f=frameAt(start+width*t);
+          const y=groundY+.45+(f.p.y-groundY-slab-.88)*4*t*(1-t);
+          const point=world(f,side*half*.67,y-f.p.y);
+          if(previous)arch.push(beam(previous,point,1.36,1.54,'structure'));
+          previous=point;
+        }
+        addParts('bridgeDetails',arch);
+      }
+    }
+    if (profile.bridge==='truss' || profile.bridge==='trestle') {
+      for (const side of [-1,1]) {
+        const available = Math.min(center.p.y-groundY-1.9,profile.bridge==='trestle'?2.8:4.4);
+        const x=side*half*.83, first=frameAt(start), last=frameAt(start+width);
+        addParts('bridgeDetails',[
+          beam(world(first,x,-slab-.6),world(center,x,-slab-available),.57,.60,'steel'),
+          beam(world(center,x,-slab-available),world(last,x,-slab-.6),.57,.60,'steel'),
+          beam(world(first,x,-slab-.51),world(last,x,-slab-.51),.55,.57,'steel'),
+        ]);
+      }
+    }
+  }
+
+  if (profile.bridge==='girder') {
+    for(let index=0;index<placedSupports.length;index++){
+      const start=placedSupports[index], width=(placedSupports[(index+1)%placedSupports.length]-start+length)%length;
+      const a=frameAt(start), b=frameAt(start+width/2), c=frameAt(start+width);
+      for(const x of [-half*.64,half*.64]){
+        addParts('bridgeDetails',[
+          beam(world(a,x,-slab-.51),world(b,x,-slab-.51),.68,.91,'steel'),
+          beam(world(b,x,-slab-.51),world(c,x,-slab-.51),.68,.91,'steel'),
+        ],start+width/2);
+      }
+    }
+  }
+
+  // Placements within the slice used by the start/finish and stage gates are reserved for the race props.
+  const atGate = (d: number) => d<80 || d>length-150 || Math.abs(d-length*.84)<46;
+  const reflectorCount = Math.ceil(length / 14);
+  const lightCount = Math.ceil(length/profile.lights);
+  for(let i=0;i<reflectorCount;i++) {
+    const distance=(i+.65)*length/reflectorCount;
+    const f=frameAt(distance), side=i%2===0?1:-1;
+    if(atGate(distance))continue;
+    const edge=side*(half+1.32);
+    addParts('roadside',[
+      vertical(f,edge,-.25,1.19,.18,.22,'steel'),
+      vertical(f,edge,1.20,1.53,.27,.34,'reflector'),
+    ],distance);
+    if(i%3===0){
+      const start=world(f,edge,1.72), finish=world(f,edge,1.72).addScaledVector(f.tangent,2.25);
+      addParts('roadside',[beam(start,finish,.14,.11,'trim')],distance);
+    }
+    if(i%5===0){
+      const x=side*(half-.16);
+      const grate=world(f,x,.085);
+      addParts('roadside',[beam(grate,grate.clone().addScaledVector(f.tangent,.95),.29,.09,'steel')],distance);
+    }
+  }
+  for(let i=0;i<lightCount;i++) {
+    const distance=(i+.33)*length/lightCount, f=frameAt(distance), side=i%2===0?1:-1;
+    if(atGate(distance))continue;
+    const x=side*(half+3.95), height=themeId==='airport'?8.1:11.65;
+    addParts('roadside',[
+      vertical(f,x,groundY-f.p.y-.22,height,.35,.35,'steel'),
+      beam(world(f,x,height),world(f,x-side*1.36,height),.24,.24,'steel'),
+      vertical(f,x-side*1.04,height-.32,height-.14,.78,1.24,'light'),
+    ]);
+  }
+
+  const boards = Array.from({length:Math.round(length/390)},(_,i)=>(i+.44)*390).filter(d=>d<length);
+  for (const crossing of space.crossings) {
+    boards.push(crossing.lower-69,crossing.upper-69);
+    // Sample both full-width approaches around the projected intersection.
+    // Check the lowest potential soffit rather than relying on center heights.
+    for(let upper=-62;upper<=62;upper+=3){
+      const a=frameAt(crossing.upper+upper).p;
+      for(let lower=-62;lower<=62;lower+=3){
+        const b=frameAt(crossing.lower+lower).p;
+        if(Math.hypot(a.x-b.x,a.z-b.z)<roadWidth+5.6)lowestSoffit=Math.min(lowestSoffit,a.y-b.y-slab-.28);
+      }
+    }
+  }
+  for(const distance of boards){
+    if(atGate(distance))continue;
+    const f=frameAt(distance), next=frameAt(distance+38);
+    const turn=f.tangent.x*next.tangent.z-f.tangent.z*next.tangent.x;
+    const side=turn<0?1:-1, x=side*(half+5.30), y=3.45;
+    addParts('signs',[vertical(f,x,groundY-f.p.y-.22,y+1.25,.23,.23,'steel'),
+      beam(world(f,x-1.44,y),world(f,x+1.44,y),.45,2.0,'sign')]);
+    if(Math.abs(turn)>.1){
+      for(const offset of [12,24,36]){
+        const bend=frameAt(distance+offset), p=world(bend,x,1.95);
+        addParts('roadside',[
+          vertical(bend,x,-.24,2.38,.17,.19,'steel'),
+          beam(p.clone().addScaledVector(bend.right,-side*.54).add(new T.Vector3(0,.48,0)),p,.20,.20,'reflector'),
+          beam(p,p.clone().addScaledVector(bend.right,-side*.54).add(new T.Vector3(0,-.48,0)),.20,.20,'reflector'),
+        ],distance+offset);
+      }
+    }
+  }
+
+  let tunnelDistance: number | undefined;
+  if (profile.tunnel) {
+    const [fraction, size] = profile.tunnel;
+    for (const shift of [0,88,-88,176,-176]) {
+      const center=length*fraction+shift, start=center-size/2, sections=Math.ceil(size/3.2);
+      const points:number[]=[], indices:number[]=[];
+      const width=wallWidths[1];
+      const outline=[[-width,.0],[-width,10.95],[-width+2.4,13.25],[width-2.4,13.25],[width,10.95],[width,.0]];
+      const sectionLength=size/sections;
+      let safe=true;
+      for (let i=0;i<=sections;i++) {
+        const f=frameAt(start+i*sectionLength);
+        for (const [j,[x,y]] of outline.entries()) {
+          const base = j===0||j===outline.length-1 ? groundY-f.p.y-.25 : y;
+          points.push(...world(f,x,base).toArray());
+        }
+        if(i===sections)continue;
+        for(let side=0;side<outline.length-1;side++){
+          const [x0,y0]=outline[side], [x1,y1]=outline[side+1];
+          const base=side===0||side===outline.length-2 ? groundY-f.p.y-.25 : Math.min(y0,y1);
+          const probe=world(f,(x0+x1)/2,0);
+          const radius=Math.hypot((x1-x0)/2,sectionLength*.56)+.2;
+          if(space.clearance(probe,radius,f.p.y+base-.37,f.p.y+Math.max(y0,y1)+.37,start+i*sectionLength)<0) safe=false;
+          const a=i*outline.length+side,b=a+outline.length;
+          indices.push(a,b,a+1,b,b+1,a+1);
+        }
+      }
+      if(!safe)continue;
+      const lining=material(profile.concrete);
+      lining.side=T.DoubleSide;
+      shell(points,indices,lining,'tunnel-lining');
+      tunnelDistance=center;
+      for(let d=0;d<=size;d+=9){
+        const f=frameAt(start+d);
+        const pulse = ['light','light-b','light-c'] as const;
+        for(const side of [-1,1]){
+          const x=side*width;
+          const parts=[
+            vertical(f,x,.05,10.95,.55,1.1,'steel'),
+            beam(world(f,side*(half+2.6),11.45),world(f,side*(half-3.7),11.45),.30,.35,pulse[Math.round(d/9)%3]),
+          ];
+          if(Math.round(d/9)%3===0){
+            parts.push(vertical(f,side*(width-.38),2.4,3.15,.38,1.25,'light-b'));
+            parts.push(vertical(f,side*(width-.11),6.4,9.6,.23,1.75,'reflector'));
+          }
+          addParts('tunnelDetails',parts,start+d);
+        }
+      }
+      for(const d of [start,start+size]){
+        const f=frameAt(d);
+        addParts('tunnelDetails',[
+          ...wallWidths.map(x=>vertical(f,x,-.26,13.84,1.18,2.65,'structure')),
+          beam(world(f,-width,13.48),world(f,width,13.48),1.12,.84,'steel'),
+          beam(world(f,-width,12.89),world(f,width,12.89),.21,.41,'light'),
+        ],d);
+      }
+      break;
+    }
+  }
+
+  const basic=new T.MeshBasicMaterial({color:theme.edgeB});
+  materials.set('reflector',basic);
+  materials.set('trim',material(theme.rail));
+  const lamps=['light','light-b','light-c'].map((kind,i)=>{
+    const hue = i===1?theme.edgeA:i===2?theme.accent:0xffecd4;
+    const light = new T.MeshStandardMaterial({color:hue,emissive:hue,emissiveIntensity:.82,roughness:.62});
+    materials.set(kind as RoadPartKind,light);
+    return light;
+  });
+  const plaque = material(0x1c3f52);
+  if(typeof document!=='undefined'){
+    const canvas=document.createElement('canvas');
+    canvas.width=384;canvas.height=256;
+    const ctx=canvas.getContext('2d');
+    if(ctx){
+      ctx.fillStyle='#1b3a4c';ctx.fillRect(0,0,384,256);
+      ctx.strokeStyle='#bfd5de';ctx.lineWidth=6;ctx.strokeRect(9,9,366,238);
+      ctx.fillStyle='#eef9ff';ctx.textAlign='center';
+      ctx.font='bold 34px sans-serif';ctx.fillText(profile.route,192,96);
+      ctx.font='bold 39px sans-serif';ctx.fillText('↑',192,184);
+      plaque.map=new T.CanvasTexture(canvas);
+      plaque.map.colorSpace=T.SRGBColorSpace;
+      plaque.color.setHex(0xffffff);
+      plaque.userData.disposeMap=true;
+    }
+  }
+  materials.set('sign',plaque);
+  const axis=new T.Vector3(0,1,0), heading=new T.Vector3(), xAxis=new T.Vector3(), zAxis=new T.Vector3(), pos=new T.Vector3(), scale=new T.Vector3();
+  const quaternion=new T.Quaternion(), orientation=new T.Matrix4(), transform=new T.Matrix4();
+  const usedMaterials=new Set<Three.Material>([plain]), usedGeometry=new Set<Three.BufferGeometry>();
+  const batches: {mesh: Three.InstancedMesh; source: Float32Array; lots: {anchor: Three.Vector3; reach: number; shown: boolean}[]}[]=[];
+  const discovery: Record<RoadPartKind, number>={
+    structure:1500,steel:1320,trim:605,sign:790,reflector:650,light:1040,'light-b':1040,'light-c':1040,
+  };
+  for(const [key,parts] of bins){
+    const {kind,round}=parts[0], geometry=round?cylinders:boxes, finish=materials.get(kind)!;
+    usedMaterials.add(finish);usedGeometry.add(geometry);
+    const mesh=new T.InstancedMesh(geometry,finish,parts.length);
+    mesh.name='road-'+key;
+    const lots=[];
+    for(const [index,part] of parts.entries()){
+      heading.copy(part.to).sub(part.from);
+      const h=heading.length();
+      heading.normalize();
+      xAxis.set(heading.z,0,-heading.x);
+      if(xAxis.lengthSq()<1e-10)xAxis.set(1,0,0);
+      else xAxis.normalize();
+      zAxis.crossVectors(xAxis,heading);
+      quaternion.setFromRotationMatrix(orientation.makeBasis(xAxis,heading,zAxis));
+      if(kind==='sign'){
+        // The box's broad vertical face is mapped to the route plaque.
+        quaternion.setFromAxisAngle(axis,Math.atan2(-heading.z,heading.x));
+        scale.set(h,part.depth,part.width);
+      } else {
+        scale.set(part.width,h,part.depth);
+      }
+      transform.compose(pos.copy(part.from).lerp(part.to,.5),quaternion,scale);
+      mesh.setMatrixAt(index,transform);
+      // Keep tall piers, broad supports and the continuous deck visible in the
+      // distance. Pack only the nearby short braces, reflectors and fixtures.
+      const range=part.foundation || (kind==='structure'&&h>=9) ? Infinity : discovery[kind];
+      lots.push({anchor:pos.clone(),reach:range+Math.hypot(h,part.width,part.depth)/2,shown:true});
+    }
+    mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    mesh.computeBoundingSphere();
+    batches.push({mesh,source:mesh.instanceMatrix.array.slice() as Float32Array,lots});
+    root.add(mesh);
+  }
+  for(const geometry of [boxes,cylinders])if(!usedGeometry.has(geometry))geometry.dispose();
+  for(const finish of materials.values())if(!usedMaterials.has(finish)){
+    if(finish===plaque)plaque.map?.dispose();
+    finish.dispose();
+  }
+
+  const observer=new T.Vector3(Infinity,0,Infinity);
+  let visibleParts=0, time=0,last=0;
+  function submitNearby(at: Three.Vector3){
+    observer.copy(at);
+    visibleParts=0;
+    for(const {mesh,source,lots} of batches){
+      let count=0,changed=false;
+      for(const lot of lots){
+        const reach=lot.reach+(lot.shown?72:0);
+        const shown=(lot.anchor.x-at.x)**2+(lot.anchor.z-at.z)**2<=reach*reach;
+        changed ||= shown!==lot.shown;
+        lot.shown=shown;
+        if(shown)count++;
+      }
+      if(changed){
+        const matrices=mesh.instanceMatrix.array;
+        let packed=0;
+        for(const [index,lot] of lots.entries()){
+          if(!lot.shown)continue;
+          matrices.set(source.subarray(index*16,index*16+16),packed++*16);
+        }
+        if(count>0){
+          mesh.instanceMatrix.clearUpdateRanges();
+          mesh.instanceMatrix.addUpdateRange(0,count*16);
+          mesh.instanceMatrix.needsUpdate=true;
+        }
+      }
+      mesh.count=count;
+      mesh.visible=count>0;
+      visibleParts+=count;
+    }
+  }
+  submitNearby(frameAt(0).p);
+  return {
+    root,
+    metrics:{
+      bridge:profile.bridge, route:profile.route, span:maximumSpan, supportLocations:placedSupports.length,
+      highestDeck, deckConflicts, minimumClearance:Number.isFinite(minimumClearance)?minimumClearance:null,
+      crossings:space.crossings, soffit:Number.isFinite(lowestSoffit)?lowestSoffit:null, partCounts,
+      tunnelDistance:tunnelDistance??null, drawGroups:root.children.length,
+      get visibleParts(){return visibleParts;},
+    },
+    update(dt: number, effects: boolean, at?: Three.Vector3) {
+      if(at&&((at.x-observer.x)**2+(at.z-observer.z)**2>38**2))submitNearby(at);
+      if(!effects){
+        for(const lamp of lamps)lamp.emissiveIntensity=.82;
+        return;
+      }
+      time += dt;
+      if(time-last<1/20)return;
+      last=time;
+      for(const [i,lamp] of lamps.entries())lamp.emissiveIntensity=.79+Math.sin(time*2.15-i*1.7)*.18;
     },
   };
 }
